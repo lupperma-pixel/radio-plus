@@ -7,19 +7,19 @@ permissions:
   contents: write
 jobs:
   verify-and-publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
       - name: Android SDK
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]; then
+            sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          fi
       - name: Build and verify
-        env:
-          ANDROID_JAR: ${{ env.ANDROID_HOME }}/platforms/android-35/android.jar
-          BUILD_TOOLS: ${{ env.ANDROID_HOME }}/build-tools/35.0.0
         run: |
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
           export BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
@@ -29,7 +29,7 @@ jobs:
           java -cp "build/test:build/classes:$ANDROID_JAR" de.radioplus.app.MetadataTest
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs downloads/RadioPlus.apk
           "$BUILD_TOOLS/zipalign" -c 4 downloads/RadioPlus.apk
-          "$BUILD_TOOLS/aapt" dump badging downloads/RadioPlus.apk | head -n 1
+          "$BUILD_TOOLS/aapt" dump badging downloads/RadioPlus.apk
       - name: Publish signed APK
         env:
           GH_TOKEN: ${{ github.token }}
