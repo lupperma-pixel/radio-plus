@@ -35,8 +35,9 @@ public class MainActivity extends Activity {
     private AudioManager audio;
     private Runnable debounce;
     private boolean night,settingsOpen;
-    private static final int VERSION_CODE=2;
-    private static final String VERSION_NAME="1.1.0";
+    private static final int VERSION_CODE=3;
+    private static final String VERSION_NAME="1.1.1";
+    private static final String DOWNLOAD_URL="https://github.com/lupperma-pixel/radio-plus/releases/latest/download/RadioPlus.apk";
     private static final int TRASH=-2,NO_DROP=-1;
     private int dragFrom=-1,dropTo=NO_DROP,homeScroll=0;
     private View dragSource;
@@ -219,6 +220,7 @@ public class MainActivity extends Activity {
         settingLink(body,"Bluetooth & Audiogeräte",connectedOutput(),()->startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
         gap(body,8);divider(body);gap(body,16);section(body,"App");
         settingLink(body,"Auf Updates prüfen","Version "+VERSION_NAME,()->checkUpdate(true));
+        settingLink(body,"Radio+ teilen","Downloadlink verschicken",this::shareApp);
         settingLink(body,"Über Radio+",null,()->about());
         gap(body,15);
     }
@@ -395,6 +397,15 @@ public class MainActivity extends Activity {
         if(more)resultButton("Weitere Sender laden",()->{if(!loading)runSearch(true);});
     }
     @Override public void onBackPressed(){if(searching||settingsOpen)showHome();else super.onBackPressed();}
+    private void shareApp(){
+        String message="Radio+ – kostenloses Internetradio für Android ohne App-Werbung: "+DOWNLOAD_URL;
+        Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT,"Radio+ für Android").putExtra(Intent.EXTRA_TEXT,message);
+        try{startActivity(Intent.createChooser(send,"Radio+ teilen"));}
+        catch(ActivityNotFoundException e){
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(clipboard!=null){clipboard.setPrimaryClip(ClipData.newPlainText("Radio+ Download",DOWNLOAD_URL));Toast.makeText(this,"Downloadlink kopiert",Toast.LENGTH_SHORT).show();}
+        }
+    }
     private void about(){dialogBuilder().setTitle("Radio+ "+VERSION_NAME).setMessage("Internetradio · Radio Browser\n\nKeine Registrierung, keine App-Werbung. Sender können eigene Werbung ausstrahlen.\n\nSender halten ihre Streams selbst bereit. Die IP-Adresse wird an die Senderdatenbank und die ausgewählten Streamanbieter übermittelt.").setPositiveButton("Updates prüfen",(d,w)->checkUpdate(true)).setNegativeButton("Schließen",null).show();}
     private void checkUpdate(boolean manual){
         worker.submit(()->{

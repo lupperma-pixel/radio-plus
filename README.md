@@ -15,6 +15,7 @@ Die Installation aus dem Browser ggf. in den Android-Einstellungen erlauben. Die
 - Systemlautstärke, Bluetooth-Ausgabe, frei wählbare Darstellung (System, Hell, Dunkel).
 - Einstellungen: datensparende Sendersuche (bis 96 kbit/s), optionale Wiedergabe nur im WLAN und Sleep-Timer (15/30/60/90 Minuten).
 - Tägliche Updateprüfung (Internet); manuell in den Einstellungen.
+- „Radio+ teilen“ in den Einstellungen: direkter Downloadlink zur jeweils neuesten signierten APK über die Android-Teilen-Funktion.
 - Kein Konto, keine App-Werbung, keine Analyse- oder Tracking-SDKs.
 
 ## Echo verbinden
