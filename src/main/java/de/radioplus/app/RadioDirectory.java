@@ -15,7 +15,7 @@ final class RadioDirectory {
         HttpURLConnection c=null;
         try{
             c=(HttpURLConnection)new URL("https://all.api.radio-browser.info/json/servers").openConnection();
-            c.setConnectTimeout(3500);c.setReadTimeout(3500);c.setRequestProperty("User-Agent","RadioPlus/1.0");
+            c.setConnectTimeout(3500);c.setReadTimeout(3500);c.setRequestProperty("User-Agent","RadioPlus/1.1");
             JSONArray list=new JSONArray(read(c.getInputStream(),100_000));
             for(int i=0;i<list.length();i++){
                 String name=list.getJSONObject(i).optString("name","");
@@ -32,20 +32,21 @@ final class RadioDirectory {
         while((n=is.read(b))!=-1){if(out.size()+n>limit)throw new IOException("Antwort zu groß");out.write(b,0,n);}
         return new String(out.toByteArray(),StandardCharsets.UTF_8);
     }
-    static List<Station> search(String name,String country,String genre,int offset) throws Exception {
+    static List<Station> search(String name,String country,String genre,int offset,boolean lowBitrate) throws Exception {
         String query="/json/stations/search?hidebroken=true&order=votes&reverse=true&limit=80&offset="+offset+"&name="+encode(name);
         if(!country.isEmpty())query+="&countrycode="+encode(country);
         if(!genre.isEmpty())query+="&tag="+encode(genre);
+        if(lowBitrate)query+="&bitrateMin=1&bitrateMax=96";
         Exception last=null;
         for(String host:hosts()){
             HttpURLConnection c=null;
             try {
                 c=(HttpURLConnection)new URL("https://"+host+query).openConnection();
-                c.setConnectTimeout(6000);c.setReadTimeout(7000);c.setRequestProperty("User-Agent","RadioPlus/1.0");c.setRequestProperty("Accept","application/json");
+                c.setConnectTimeout(6000);c.setReadTimeout(7000);c.setRequestProperty("User-Agent","RadioPlus/1.1");c.setRequestProperty("Accept","application/json");
                 if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());
                 JSONArray a=new JSONArray(read(c.getInputStream(),4_000_000));
                 ArrayList<Station> out=new ArrayList<>();Set<String> seen=new HashSet<>();
-                for(int i=0;i<a.length();i++){Station s=Station.read(a.getJSONObject(i));if(!s.name.isEmpty()&&Station.isStream(s.url)&&seen.add(s.id))out.add(s);}
+                for(int i=0;i<a.length();i++){Station s=Station.read(a.getJSONObject(i));if(!s.name.isEmpty()&&Station.isStream(s.url)&&(!lowBitrate||(s.bitrate>0&&s.bitrate<=96))&&seen.add(s.id))out.add(s);}
                 return out;
             }catch(Exception e){last=e;}finally{if(c!=null)c.disconnect();}
         }
@@ -53,7 +54,7 @@ final class RadioDirectory {
     }
     static String currentTitle(String url) throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-        c.setConnectTimeout(4500);c.setReadTimeout(5000);c.setRequestProperty("Icy-MetaData","1");c.setRequestProperty("User-Agent","RadioPlus/1.0");
+        c.setConnectTimeout(4500);c.setReadTimeout(5000);c.setRequestProperty("Icy-MetaData","1");c.setRequestProperty("User-Agent","RadioPlus/1.1");
         try{
             int interval=0;
             try{interval=Integer.parseInt(c.getHeaderField("icy-metaint"));}catch(Exception ignored){}

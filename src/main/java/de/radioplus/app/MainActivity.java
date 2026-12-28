@@ -34,7 +34,16 @@ public class MainActivity extends Activity {
     private final ArrayList<Station> found=new ArrayList<>();
     private AudioManager audio;
     private Runnable debounce;
-    private boolean night;
+    private boolean night,settingsOpen;
+    private static final int VERSION_CODE=2;
+    private static final String VERSION_NAME="1.1.0";
+    private static final int TRASH=-2,NO_DROP=-1;
+    private int dragFrom=-1,dropTo=NO_DROP,homeScroll=0;
+    private View dragSource;
+    private LinearLayout footer;
+    private TextView footerLabel,timerLabel;
+    private Symbol footerIcon;
+    private final int deleteColor=0xffc64f32;
     private int dp(float d){return Math.round(d*getResources().getDisplayMetrics().density);}
     @Override public void onCreate(Bundle b){
         super.onCreate(b);audio=(AudioManager)getSystemService(AUDIO_SERVICE);setVolumeControlStream(AudioManager.STREAM_MUSIC);
@@ -43,14 +52,15 @@ public class MainActivity extends Activity {
         if(System.currentTimeMillis()-prefs.getLong("update_checked",0)>86400000L)checkUpdate(false);
     }
     private void colors(){
-        night=(getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+        String appearance=prefs.getString("appearance","system");
+        night="dark".equals(appearance)||("system".equals(appearance)&&(getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
         bg=night?0xff21231f:0xffefeee8;fg=night?0xffefeee8:0xff292b27;
         muted=night?0xffb3b5aa:0xff66685f;tile=night?0xff30332e:0xffe2e1da;line=night?0xff4b4d45:0xffcdcec4;
         getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(night?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
     @Override public void onConfigurationChanged(Configuration c){
-        super.onConfigurationChanged(c);colors();if(searching)showSearch(searchSlot,false);else showHome();
+        super.onConfigurationChanged(c);colors();if(settingsOpen)showSettings();else if(searching)showSearch(searchSlot,false);else showHome();
     }
     private void loadSlots(){
         try{
@@ -88,14 +98,13 @@ public class MainActivity extends Activity {
         setContentView(root);root.requestApplyInsets();
     }
     private void showHome(){
-        searching=false;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
-        base();scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,lp(-1,-1));home=column();home.setPadding(dp(24),dp(17),dp(24),dp(20));scroll.addView(home,new ScrollView.LayoutParams(-1,-2));
+        searching=false;settingsOpen=false;timerLabel=null;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
+        base();scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));home=column();home.setPadding(dp(24),dp(17),dp(24),dp(10));scroll.addView(home,new ScrollView.LayoutParams(-1,-2));
         LinearLayout header=row();
         TextView logo=text("Radio+",36,fg,true);SpannableString span=new SpannableString("Radio+");
         span.setSpan(new android.text.style.ForegroundColorSpan(accent),5,6,0);logo.setText(span);logo.setLetterSpacing(-0.06f);
-        logo.setOnLongClickListener(v->{about();return true;});
         header.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
-        Symbol output=symbol("speaker",fg,48,"Wiedergabegerät",v->outputDialog());header.addView(output,lp(48,48));home.addView(header,lp(-1,54));
+        Symbol output=symbol("settings",fg,48,"Einstellungen",v->showSettings());header.addView(output,lp(48,48));home.addView(header,lp(-1,54));
         gap(home,29);
         LinearLayout info=column();info.setGravity(Gravity.CENTER);
         indicator=symbol("dot",line,16,"Wiedergabestatus",null);info.addView(indicator,lp(16,16));gap(info,6);
@@ -121,13 +130,26 @@ public class MainActivity extends Activity {
                 else{
                     Symbol dot=symbol("dot",active?accent:muted,9,"",null);button.addView(dot,lp(9,9));
                     TextView n=text(s.name,14,active?bg:fg,true);n.setMaxLines(2);n.setEllipsize(TextUtils.TruncateAt.END);button.addView(n,lp(-1,-2));button.setContentDescription(s.name+", Speicherplatz "+(index+1));
-                    button.setOnLongClickListener(v->{slotMenu(index);return true;});
+                    button.setOnLongClickListener(v->beginDrag(v,index));
                 }
-                button.setOnClickListener(v->{if(slots.get(index)==null)showSearch(index,true);else{selected=index;saveSlots();startRadio(slots.get(index));showHome();}});
+                button.setOnDragListener((v,e)->handleSlotDrag(v,e,index,active,s));
+                button.setOnClickListener(v->{if(dragFrom>=0)return;if(slots.get(index)==null){homeScroll=scroll.getScrollY();showSearch(index,true);}else{selected=index;saveSlots();startRadio(slots.get(index));homeScroll=scroll.getScrollY();showHome();}});
                 LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(66),1);if(j==i)p.rightMargin=dp(8);two.addView(button,p);
             }home.addView(two,lp(-1,66));gap(home,8);
         }
-        gap(home,3);LinearLayout search=row();search.setGravity(Gravity.CENTER);search.addView(symbol("search",muted,20,"",null),lp(20,25));TextView label=text("Sender suchen",14,muted,false);label.setPadding(dp(8),0,0,0);search.addView(label,lp(-2,44));search.setClickable(true);search.setFocusable(true);search.setOnClickListener(v->showSearch(freeSlot(),true));home.addView(search,lp(-1,48));
+        footer=row();footer.setGravity(Gravity.CENTER);footer.setPadding(dp(12),0,dp(12),0);
+        footerIcon=symbol("search",muted,20,"",null);footer.addView(footerIcon,lp(25,27));
+        footerLabel=text("Sender suchen",14,muted,false);footerLabel.setPadding(dp(8),0,0,0);footer.addView(footerLabel,lp(-2,44));
+        footer.setClickable(true);footer.setFocusable(true);footer.setContentDescription("Sender suchen");footer.setOnClickListener(v->{if(dragFrom<0){homeScroll=scroll.getScrollY();showSearch(freeSlot(),true);}});
+        LinearLayout.LayoutParams foot=lp(-1,54);foot.setMargins(dp(24),0,dp(24),dp(12));root.addView(footer,foot);
+        footer.setOnDragListener((v,e)->handleTrashDrag(e));
+        root.setOnDragListener((v,e)->{
+            if(!isOwnDrag(e))return false;
+            if(e.getAction()==DragEvent.ACTION_DRAG_ENDED){finishDrag();return true;}
+            if(e.getAction()==DragEvent.ACTION_DRAG_LOCATION){autoScroll(v,e.getY());return true;}
+            return true;
+        });
+        if(homeScroll>0)scroll.post(()->{if(!searching&&!settingsOpen)scroll.scrollTo(0,homeScroll);});
         syncPlayer();
     }
     private int freeSlot(){for(int i=0;i<slots.size();i++)if(slots.get(i)==null)return i;return slots.size();}
@@ -142,6 +164,7 @@ public class MainActivity extends Activity {
         syncPlayer();
     }
     private void syncPlayer(){
+        if(settingsOpen){updateTimerLabel();return;}
         if(searching||stationName==null)return;
         Station s=selectedStation();RadioService r=RadioService.current;boolean matching=r!=null&&s!=null&&s.same(r.station);
         boolean playing=matching&&r.wantsPlay;
@@ -159,36 +182,147 @@ public class MainActivity extends Activity {
         return "Smartphone";
     }
     private AlertDialog.Builder dialogBuilder(){return new AlertDialog.Builder(this,night?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert);}
-    private void outputDialog(){
-        RadioService r=RadioService.current;String output=r==null?connectedOutput():r.outputName();
-        dialogBuilder().setTitle("Wiedergabegerät").setMessage(output+"\n\nFür einen Echo-Lautsprecher: Sage „Alexa, Bluetooth koppeln“ und wähle den Echo in den Bluetooth-Einstellungen. Radio+ verwendet die Android-Audioausgabe.")
-            .setPositiveButton("Bluetooth öffnen",(d,w)->startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))).setNegativeButton("Schließen",null).show();
+    private void showSettings(){
+        if(!settingsOpen&&scroll!=null)homeScroll=scroll.getScrollY();
+        settingsOpen=true;searching=false;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
+        base();LinearLayout page=column();page.setPadding(dp(24),dp(17),dp(24),dp(12));root.addView(page,lp(-1,-1));
+        LinearLayout head=row();head.addView(symbol("back",fg,44,"Zurück",v->showHome()),lp(44,48));head.addView(text("Einstellungen",25,fg,true),new LinearLayout.LayoutParams(0,dp(50),1));page.addView(head,lp(-1,52));
+        ScrollView settingsScroll=new ScrollView(this);settingsScroll.setFillViewport(true);page.addView(settingsScroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout body=column();settingsScroll.addView(body,new ScrollView.LayoutParams(-1,-2));gap(body,14);
+        section(body,"Darstellung");
+        body.addView(text("Erscheinungsbild",16,fg,true),lp(-1,34));
+        LinearLayout appearance=row();
+        String selectedAppearance=prefs.getString("appearance","system");
+        String[] keys={"system","light","dark"},names={"System","Hell","Dunkel"};
+        for(int i=0;i<keys.length;i++){
+            final String key=keys[i];TextView option=option(names[i],key.equals(selectedAppearance),v->{prefs.edit().putString("appearance",key).apply();colors();showSettings();});
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(42),1);if(i<keys.length-1)p.rightMargin=dp(6);appearance.addView(option,p);
+        }
+        body.addView(appearance,lp(-1,42));gap(body,22);divider(body);gap(body,16);
+        section(body,"Mobile Daten");
+        toggleSetting(body,"Datensparende Sendersuche","Zeigt beim Suchen nur Streams mit bekannter Bitrate bis 96 kbit/s. Bereits gespeicherte Sender bleiben unverändert.","low_bitrate_search",null);
+        toggleSetting(body,"Wiedergabe nur im WLAN","Unterbricht Radio, wenn die WLAN-Verbindung verloren geht. Standardmäßig aus.","wifi_only",()->{RadioService r=RadioService.current;if(r!=null)r.checkNetworkPolicy();});
+        Station station=selectedStation();
+        if(station!=null&&station.bitrate>0){TextView estimate=text("Aktueller Sender: ca. "+Math.round(station.bitrate*0.45)+" MB/h bei "+station.bitrate+" kbit/s (ohne Zusatzdaten)",13,muted,false);estimate.setPadding(0,dp(4),0,dp(8));body.addView(estimate,lp(-1,-2));}
+        gap(body,10);divider(body);gap(body,16);section(body,"Wiedergabe");
+        body.addView(text("Sleep-Timer",16,fg,true),lp(-1,32));
+        timerLabel=text("",13,muted,false);timerLabel.setPadding(0,0,0,dp(6));body.addView(timerLabel,lp(-1,-2));updateTimerLabel();
+        LinearLayout timers=row();int[] minutes={0,15,30,60,90};
+        for(int minute:minutes){
+            TextView t=option(minute==0?"Aus":minute+" min",false,v->{
+                RadioService r=RadioService.current;
+                if(r==null||!r.wantsPlay){if(minute>0)Toast.makeText(this,"Starte zuerst die Wiedergabe.",Toast.LENGTH_SHORT).show();return;}
+                r.setSleepMinutes(minute);updateTimerLabel();
+            });LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(42),1);if(minute!=90)p.rightMargin=dp(5);timers.addView(t,p);
+        }
+        body.addView(timers,lp(-1,42));gap(body,10);
+        settingLink(body,"Bluetooth & Audiogeräte",connectedOutput(),()->startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
+        gap(body,8);divider(body);gap(body,16);section(body,"App");
+        settingLink(body,"Auf Updates prüfen","Version "+VERSION_NAME,()->checkUpdate(true));
+        settingLink(body,"Über Radio+",null,()->about());
+        gap(body,15);
     }
-    private void slotMenu(int index){
-        Station s=slots.get(index);dialogBuilder().setTitle(s.name).setItems(new String[]{"Sender ersetzen","Speicherplatz verschieben","Sender entfernen"},(d,w)->{
-            if(w==0)showSearch(index,true);
-            if(w==1)moveSlot(index);
-            if(w==2)dialogBuilder().setTitle("Sender entfernen?").setMessage(s.name).setNegativeButton("Abbrechen",null).setPositiveButton("Entfernen",(a,b)->{
-                if(selected==index){RadioService r=RadioService.current;if(r!=null&&s.same(r.station))r.pause();selected=-1;}
-                slots.set(index,null);trim();saveSlots();showHome();
-            }).show();
-        }).show();
+    private void section(LinearLayout parent,String name){
+        TextView t=text(name.toUpperCase(Locale.GERMAN),11,muted,true);t.setLetterSpacing(0.055f);parent.addView(t,lp(-1,25));
     }
-    private void moveSlot(int index){
-        String[] names=new String[slots.size()];for(int i=0;i<names.length;i++)names[i]=(i+1)+" · "+(slots.get(i)==null?"Frei":slots.get(i).name);
-        dialogBuilder().setTitle("Speicherplatz wählen").setItems(names,(d,w)->{Collections.swap(slots,index,w);if(selected==index)selected=w;else if(selected==w)selected=index;saveSlots();showHome();}).setNegativeButton("Abbrechen",null).show();
+    private TextView option(String name,boolean active,View.OnClickListener listener){
+        TextView t=text(name,13,active?bg:fg,true);t.setGravity(Gravity.CENTER);t.setBackground(shape(active?fg:tile,active?fg:line,3));t.setOnClickListener(listener);t.setFocusable(true);return t;
     }
-    private void trim(){while(slots.size()>6&&slots.get(slots.size()-1)==null&&slots.get(slots.size()-2)==null){slots.remove(slots.size()-1);slots.remove(slots.size()-1);}}
+    private void toggleSetting(LinearLayout parent,String title,String subtitle,String key,Runnable changed){
+        LinearLayout r=row();r.setPadding(0,dp(9),0,dp(9));LinearLayout copy=column();
+        copy.addView(text(title,15,fg,true),lp(-1,-2));TextView desc=text(subtitle,12,muted,false);desc.setPadding(0,dp(3),dp(12),0);copy.addView(desc,lp(-1,-2));r.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        Switch sw=new Switch(this);sw.setChecked(prefs.getBoolean(key,false));sw.setContentDescription(title);sw.setThumbTintList(android.content.res.ColorStateList.valueOf(fg));
+        sw.setTrackTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accent,line}));
+        sw.setOnCheckedChangeListener((v,on)->{prefs.edit().putBoolean(key,on).apply();if(changed!=null)changed.run();});r.addView(sw,lp(-2,48));
+        r.setOnClickListener(v->sw.setChecked(!sw.isChecked()));parent.addView(r,lp(-1,-2));
+    }
+    private void settingLink(LinearLayout parent,String title,String value,Runnable click){
+        LinearLayout r=row();r.setPadding(0,dp(8),0,dp(8));LinearLayout info=column();info.addView(text(title,15,fg,true),lp(-1,-2));if(value!=null)info.addView(text(value,12,muted,false),lp(-1,-2));
+        r.addView(info,new LinearLayout.LayoutParams(0,-2,1));r.addView(symbol("chevron",muted,24,"",null),lp(24,30));r.setMinimumHeight(dp(52));r.setOnClickListener(v->click.run());r.setFocusable(true);parent.addView(r,lp(-1,-2));
+    }
+    private void updateTimerLabel(){
+        if(timerLabel==null)return;
+        RadioService r=RadioService.current;long left=r==null?0:r.sleepRemaining();
+        String t=left>0?"Noch "+((left+59999)/60000)+" min":r!=null&&r.wantsPlay?"Aus":"Starte zuerst die Wiedergabe.";
+        if(!t.contentEquals(timerLabel.getText()))timerLabel.setText(t);
+    }
+    private boolean beginDrag(View source,int index){
+        if(dragFrom>=0||index>=slots.size()||slots.get(index)==null)return false;
+        dragFrom=index;dropTo=NO_DROP;dragSource=source;
+        showTrash(false);
+        boolean started=source.startDragAndDrop(ClipData.newPlainText("Radio+ Speicherplatz",""),new View.DragShadowBuilder(source),Integer.valueOf(index),0);
+        if(started){source.setAlpha(0.35f);return true;}
+        dragFrom=-1;dragSource=null;restoreFooter();return false;
+    }
+    private boolean isOwnDrag(DragEvent event){
+        return event.getLocalState() instanceof Integer && ((Integer)event.getLocalState())>=0 && ((Integer)event.getLocalState())<slots.size();
+    }
+    private void showTrash(boolean hover){
+        footer.setBackground(shape(hover?deleteColor:bg,deleteColor,4));
+        footerIcon.kind="trash";footerIcon.color=hover?0xffffffff:deleteColor;footerIcon.invalidate();
+        footerLabel.setText("Zum Löschen hierhin ziehen");footerLabel.setTextColor(hover?0xffffffff:deleteColor);
+        footer.setContentDescription("Papierkorb: Sender löschen");
+    }
+    private void restoreFooter(){
+        footer.setBackgroundColor(Color.TRANSPARENT);footerIcon.kind="search";footerIcon.color=muted;footerIcon.invalidate();
+        footerLabel.setText("Sender suchen");footerLabel.setTextColor(muted);footer.setContentDescription("Sender suchen");
+    }
+    private boolean handleSlotDrag(View view,DragEvent e,int index,boolean active,Station old){
+        if(!isOwnDrag(e))return false;
+        switch(e.getAction()){
+            case DragEvent.ACTION_DRAG_STARTED:return true;
+            case DragEvent.ACTION_DRAG_ENTERED:
+                if(index!=dragFrom)view.setBackground(shape(active?fg:(old==null?bg:tile),accent,3));return true;
+            case DragEvent.ACTION_DRAG_LOCATION:autoScroll(view,e.getY());return true;
+            case DragEvent.ACTION_DRAG_EXITED:
+                view.setBackground(shape(active?fg:(old==null?bg:tile),active?fg:line,3));return true;
+            case DragEvent.ACTION_DROP:dropTo=index;return true;
+            case DragEvent.ACTION_DRAG_ENDED:
+                view.setBackground(shape(active?fg:(old==null?bg:tile),active?fg:line,3));if(index==dragFrom)finishDrag();return true;
+            default:return true;
+        }
+    }
+    private boolean handleTrashDrag(DragEvent e){
+        if(!isOwnDrag(e))return false;
+        switch(e.getAction()){
+            case DragEvent.ACTION_DRAG_ENTERED:showTrash(true);return true;
+            case DragEvent.ACTION_DRAG_EXITED:showTrash(false);return true;
+            case DragEvent.ACTION_DROP:dropTo=TRASH;return true;
+            default:return true;
+        }
+    }
+    private void autoScroll(View view,float y){
+        if(scroll==null||dragFrom<0)return;
+        int[] a=new int[2],b=new int[2];view.getLocationOnScreen(a);scroll.getLocationOnScreen(b);
+        float relative=a[1]+y-b[1];
+        if(relative<dp(55))scroll.scrollBy(0,-dp(12));else if(relative>scroll.getHeight()-dp(55)&&relative<scroll.getHeight())scroll.scrollBy(0,dp(12));
+    }
+    private void finishDrag(){
+        if(dragFrom<0)return;
+        int from=dragFrom,to=dropTo;dragFrom=-1;dropTo=NO_DROP;
+        if(dragSource!=null)dragSource.setAlpha(1f);dragSource=null;restoreFooter();
+        if(to==NO_DROP||to==from)return;
+        homeScroll=scroll.getScrollY();
+        ui.post(()->{
+            if(to==TRASH){
+                Station removed=slots.get(from);RadioService service=RadioService.current;
+                if(service!=null&&removed!=null&&removed.same(service.station))service.forgetStation();
+                selected=SlotActions.delete(slots,selected,from);
+                Toast.makeText(this,"Sender entfernt",Toast.LENGTH_SHORT).show();
+            }else selected=SlotActions.move(slots,selected,from,to);
+            saveSlots();showHome();
+        });
+    }
     private void saveSearchResult(Station s){
         for(int i=0;i<slots.size();i++)if(s.same(slots.get(i))&&i!=searchSlot){Toast.makeText(this,"Bereits gespeichert",Toast.LENGTH_SHORT).show();return;}
-        boolean active=selected==searchSlot;Station prev=selectedStation();
+        if(searchSlot<slots.size()&&slots.get(searchSlot)!=null){Toast.makeText(this,"Speicherplatz ist belegt",Toast.LENGTH_SHORT).show();return;}
         while(slots.size()<=searchSlot||slots.size()%2!=0)slots.add(null);
         slots.set(searchSlot,s);
-        if(selected<0||active){selected=searchSlot;if(active&&RadioService.current!=null&&prev!=null&&prev.same(RadioService.current.station))RadioService.current.pause();}
+        if(selected<0)selected=searchSlot;
         saveSlots();showHome();
     }
     private void showSearch(int slot,boolean reset){
-        searching=true;searchSlot=slot;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
+        searching=true;settingsOpen=false;searchSlot=slot;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
         if(reset){country="DE";genre="";query="";}
         base();LinearLayout page=column();page.setPadding(dp(24),dp(17),dp(24),dp(10));root.addView(page,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout head=row();head.addView(symbol("back",fg,44,"Zurück",v->showHome()),lp(44,48));head.addView(text("Sender suchen",25,fg,true),new LinearLayout.LayoutParams(0,dp(50),1));page.addView(head,lp(-1,52));gap(page,15);
@@ -240,7 +374,7 @@ public class MainActivity extends Activity {
         loading=true;searchStatus.setText("Sender werden geladen …");
         final String q=query.trim(),c=country,g=genre;final int at=offset;
         request=worker.submit(()->{
-            try{List<Station> list=RadioDirectory.search(q,c,g,at);ui.post(()->{if(!searching||token!=searchGeneration)return;loading=false;for(Station s:list){boolean exists=false;for(Station x:found)if(s.same(x)){exists=true;break;}if(!exists)found.add(s);}offset=at+80;more=list.size()>=70;renderResults();});}
+            try{List<Station> list=RadioDirectory.search(q,c,g,at,prefs.getBoolean("low_bitrate_search",false));ui.post(()->{if(!searching||token!=searchGeneration)return;loading=false;for(Station s:list){boolean exists=false;for(Station x:found)if(s.same(x)){exists=true;break;}if(!exists)found.add(s);}offset=at+80;more=list.size()>=70;renderResults();});}
             catch(Exception e){ui.post(()->{if(!searching||token!=searchGeneration)return;loading=false;searchStatus.setText("Senderdatenbank nicht erreichbar");if(!append)results.removeAllViews();else if(results.getChildCount()>0)results.removeViewAt(results.getChildCount()-1);resultButton("Erneut versuchen",()->runSearch(append));});}
         });
     }
@@ -248,27 +382,27 @@ public class MainActivity extends Activity {
         TextView t=text(value,14,accent,true);t.setGravity(Gravity.CENTER);t.setOnClickListener(v->cb.run());results.addView(t,lp(-1,48));
     }
     private void renderResults(){
-        results.removeAllViews();searchStatus.setText(found.isEmpty()?"Keine passenden Sender":found.size()+" Sender");
+        results.removeAllViews();searchStatus.setText((prefs.getBoolean("low_bitrate_search",false)?"Bis 96 kbit/s · ":"")+(found.isEmpty()?"Keine passenden Sender":found.size()+" Sender"));
         for(Station s:found){
             boolean saved=false;for(Station x:slots)if(s.same(x)){saved=true;break;}
             LinearLayout item=row();item.setPadding(0,dp(8),0,dp(8));LinearLayout info=column();
             TextView n=text(s.name,16,fg,true);n.setMaxLines(2);n.setEllipsize(TextUtils.TruncateAt.END);info.addView(n,lp(-1,-2));
-            String subtitle=s.country; if(!s.tags.isEmpty()){String[] tags=s.tags.split(",");String first=tags[0].trim();if(!first.isEmpty())subtitle+=(subtitle.isEmpty()?"":" · ")+first;}if(!subtitle.isEmpty()){TextView sub=text(subtitle,12,muted,false);sub.setMaxLines(1);sub.setEllipsize(TextUtils.TruncateAt.END);info.addView(sub,lp(-1,-2));}
+            String subtitle=s.country; if(s.bitrate>0)subtitle+=(subtitle.isEmpty()?"":" · ")+s.bitrate+" kbit/s"; if(!s.tags.isEmpty()){String[] tags=s.tags.split(",");String first=tags[0].trim();if(!first.isEmpty())subtitle+=(subtitle.isEmpty()?"":" · ")+first;}if(!subtitle.isEmpty()){TextView sub=text(subtitle,12,muted,false);sub.setMaxLines(1);sub.setEllipsize(TextUtils.TruncateAt.END);info.addView(sub,lp(-1,-2));}
             item.addView(info,new LinearLayout.LayoutParams(0,-2,1));final boolean isSaved=saved;
             item.addView(symbol(saved?"check":"plus",saved?accent:muted,44,isSaved?"Bereits gespeichert":"Sender speichern",null),lp(44,48));
             item.setOnClickListener(v->saveSearchResult(s));item.setFocusable(true);results.addView(item,lp(-1,-2));divider(results);
         }
         if(more)resultButton("Weitere Sender laden",()->{if(!loading)runSearch(true);});
     }
-    @Override public void onBackPressed(){if(searching)showHome();else super.onBackPressed();}
-    private void about(){dialogBuilder().setTitle("Radio+ 1.0.0").setMessage("Internetradio · Radio Browser\n\nKeine Registrierung, keine App-Werbung. Sender können eigene Werbung ausstrahlen.\n\nSender halten ihre Streams selbst bereit. Die IP-Adresse wird an die Senderdatenbank und die ausgewählten Streamanbieter übermittelt.").setPositiveButton("Updates prüfen",(d,w)->checkUpdate(true)).setNegativeButton("Schließen",null).show();}
+    @Override public void onBackPressed(){if(searching||settingsOpen)showHome();else super.onBackPressed();}
+    private void about(){dialogBuilder().setTitle("Radio+ "+VERSION_NAME).setMessage("Internetradio · Radio Browser\n\nKeine Registrierung, keine App-Werbung. Sender können eigene Werbung ausstrahlen.\n\nSender halten ihre Streams selbst bereit. Die IP-Adresse wird an die Senderdatenbank und die ausgewählten Streamanbieter übermittelt.").setPositiveButton("Updates prüfen",(d,w)->checkUpdate(true)).setNegativeButton("Schließen",null).show();}
     private void checkUpdate(boolean manual){
         worker.submit(()->{
             HttpURLConnection c=null;
             try{
                 c=(HttpURLConnection)new URL("https://raw.githubusercontent.com/lupperma-pixel/radio-plus/main/downloads/version.json").openConnection();c.setConnectTimeout(5000);c.setReadTimeout(5000);c.setUseCaches(false);
                 JSONObject o=new JSONObject(RadioDirectory.read(c.getInputStream(),10000));int version=o.getInt("versionCode");String name=o.optString("versionName");
-                ui.post(()->{prefs.edit().putLong("update_checked",System.currentTimeMillis()).apply();if(isFinishing()||isDestroyed())return;if(version>1)dialogBuilder().setTitle("Radio+ "+name+" verfügbar").setMessage("Eine neue Version kann über GitHub installiert werden.").setPositiveButton("Herunterladen",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lupperma-pixel/radio-plus/raw/refs/heads/main/downloads/RadioPlus.apk")))).setNegativeButton("Später",null).show();else if(manual)Toast.makeText(this,"Radio+ ist aktuell.",Toast.LENGTH_SHORT).show();});
+                ui.post(()->{prefs.edit().putLong("update_checked",System.currentTimeMillis()).apply();if(isFinishing()||isDestroyed())return;if(version>VERSION_CODE)dialogBuilder().setTitle("Radio+ "+name+" verfügbar").setMessage("Eine neue Version kann über GitHub installiert werden.").setPositiveButton("Herunterladen",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lupperma-pixel/radio-plus/raw/refs/heads/main/downloads/RadioPlus.apk")))).setNegativeButton("Später",null).show();else if(manual)Toast.makeText(this,"Radio+ ist aktuell.",Toast.LENGTH_SHORT).show();});
             }catch(Exception e){if(manual)ui.post(()->Toast.makeText(this,"Updateprüfung momentan nicht möglich.",Toast.LENGTH_SHORT).show());}finally{if(c!=null)c.disconnect();}
         });
     }
@@ -286,12 +420,19 @@ public class MainActivity extends Activity {
                 case "dot":p.setStyle(Paint.Style.FILL);canvas.drawCircle(0,0,8,p);break;
                 case "play":p.setStyle(Paint.Style.FILL);x.moveTo(-5,-9);x.lineTo(9,0);x.lineTo(-5,9);x.close();canvas.drawPath(x,p);break;
                 case "pause":p.setStyle(Paint.Style.FILL);canvas.drawRoundRect(-7,-9,-2,9,0.8f,0.8f,p);canvas.drawRoundRect(2,-9,7,9,0.8f,0.8f,p);break;
+                case "settings":
+                    canvas.drawCircle(0,0,3.8f,p);
+                    for(int i=0;i<8;i++){double a=i*Math.PI/4;float r=9.6f;canvas.drawLine((float)(6.4*Math.cos(a)),(float)(6.4*Math.sin(a)),(float)(r*Math.cos(a)),(float)(r*Math.sin(a)),p);}
+                    canvas.drawCircle(0,0,7,p);break;
+                case "trash":
+                    canvas.drawLine(-10,-7,10,-7,p);canvas.drawRoundRect(-7,-12,7,-7,2,2,p);canvas.drawRoundRect(-7,-7,7,10,1.5f,1.5f,p);canvas.drawLine(-2,-3,-2,6,p);canvas.drawLine(2,-3,2,6,p);break;
                 case "speaker":canvas.drawRoundRect(-8,-11,8,11,2,2,p);canvas.drawCircle(0,-5,1.9f,p);canvas.drawCircle(0,4,4,p);break;
                 case "volume":x.moveTo(-10,-4);x.lineTo(-6,-4);x.lineTo(0,-9);x.lineTo(0,9);x.lineTo(-6,4);x.lineTo(-10,4);x.close();canvas.drawPath(x,p);canvas.drawArc(-7,-7,7,7,-54,108,false,p);canvas.drawArc(-12,-12,12,12,-50,100,false,p);break;
                 case "plus":canvas.drawLine(-8,0,8,0,p);canvas.drawLine(0,-8,0,8,p);break;
                 case "search":canvas.drawCircle(-2,-2,7,p);canvas.drawLine(3,3,10,10,p);break;
                 case "back":canvas.drawLine(-9,0,9,0,p);canvas.drawLine(-9,0,-2,-7,p);canvas.drawLine(-9,0,-2,7,p);break;
                 case "close":canvas.drawLine(-7,-7,7,7,p);canvas.drawLine(-7,7,7,-7,p);break;
+                case "chevron":canvas.drawLine(-3,-6,3,0,p);canvas.drawLine(3,0,-3,6,p);break;
                 case "down":canvas.drawLine(-6,-3,0,3,p);canvas.drawLine(0,3,6,-3,p);break;
                 case "check":canvas.drawLine(-8,0,-2,6,p);canvas.drawLine(-2,6,9,-7,p);break;
                 case "globe":canvas.drawCircle(0,0,10,p);canvas.drawOval(-4,-10,4,10,p);canvas.drawLine(-10,0,10,0,p);break;

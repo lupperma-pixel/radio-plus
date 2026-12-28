@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.media.*;
 import android.media.session.*;
+import android.net.*;
 import android.os.*;
 import java.util.concurrent.*;
 import org.json.JSONObject;
@@ -23,10 +24,20 @@ public class RadioService extends Service {
     private Future<?> metadataJob;
     private long generation=0;
     private int errors=0;
+    private ConnectivityManager connectivity;
+    private long sleepDeadline=0;
+    private final Runnable sleepEnd=()->{sleepDeadline=0;pause();};
+    private final ConnectivityManager.NetworkCallback networkCallback=new ConnectivityManager.NetworkCallback(){
+        @Override public void onAvailable(Network n){handler.post(()->checkNetworkPolicy());}
+        @Override public void onLost(Network n){handler.post(()->checkNetworkPolicy());}
+        @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){handler.post(()->checkNetworkPolicy());}
+    };
     private static final String CHANNEL="radio_playback";
     private final BroadcastReceiver noisy=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){pause();}};
     @Override public void onCreate(){
         super.onCreate();current=this;
+        connectivity=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+        try{connectivity.registerDefaultNetworkCallback(networkCallback);}catch(Exception ignored){}
         audio=(AudioManager)getSystemService(AUDIO_SERVICE);
         focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -68,10 +79,12 @@ public class RadioService extends Service {
         releasePlayer();station=s;title="";error="";wantsPlay=true;ready=false;errors=0;
         // Start the foreground service immediately, before asynchronous buffering.
         updateSession();startForeground(12,notification());
+        if(!networkAllowed()){fail("Wiedergabe nur im WLAN. Ändere die Einstellung oder verbinde dich mit WLAN.");return;}
         if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){fail("Audioausgabe momentan nicht verfügbar.");return;}
         connect();
     }
     private void connect(){
+        if(!networkAllowed()){fail("WLAN nicht verfügbar. Wiedergabe angehalten.");return;}
         final long token=++generation;
         try{
             player=new MediaPlayer();MediaPlayer p=player;
@@ -95,11 +108,26 @@ public class RadioService extends Service {
             handler.postDelayed(()->{if(wantsPlay&&g==generation)connect();},1800L*errors);
         }else fail("Sender nicht erreichbar. Erneut versuchen oder anderen Sender wählen.");
     }
-    private void fail(String msg){error=msg;releasePlayer();wantsPlay=false;ready=false;title="";audio.abandonAudioFocusRequest(focus);publish();stopForeground(STOP_FOREGROUND_DETACH);}
+    private void fail(String msg){clearSleep();error=msg;releasePlayer();wantsPlay=false;ready=false;title="";audio.abandonAudioFocusRequest(focus);publish();stopForeground(STOP_FOREGROUND_DETACH);}
     void pause(){
         if(!wantsPlay)return;
-        releasePlayer();wantsPlay=false;ready=false;title="";error="";audio.abandonAudioFocusRequest(focus);publish();stopForeground(STOP_FOREGROUND_DETACH);
+        clearSleep();releasePlayer();wantsPlay=false;ready=false;title="";error="";audio.abandonAudioFocusRequest(focus);publish();stopForeground(STOP_FOREGROUND_DETACH);
     }
+    private boolean networkAllowed(){
+        if(!getSharedPreferences("radio_plus",MODE_PRIVATE).getBoolean("wifi_only",false))return true;
+        try{
+            Network n=connectivity.getActiveNetwork();NetworkCapabilities cap=n==null?null:connectivity.getNetworkCapabilities(n);
+            return cap!=null&&cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+        }catch(Exception e){return false;}
+    }
+    void checkNetworkPolicy(){if(wantsPlay&&!networkAllowed())fail("WLAN nicht verfügbar. Wiedergabe angehalten.");}
+    void setSleepMinutes(int minutes){
+        clearSleep();if(minutes<=0||!wantsPlay)return;
+        long duration=minutes*60_000L;sleepDeadline=SystemClock.elapsedRealtime()+duration;handler.postDelayed(sleepEnd,duration);
+    }
+    long sleepRemaining(){return sleepDeadline==0?0:Math.max(0,sleepDeadline-SystemClock.elapsedRealtime());}
+    private void clearSleep(){sleepDeadline=0;handler.removeCallbacks(sleepEnd);}
+    void forgetStation(){stopAll();}
     private void releasePlayer(){
         generation++;
         if(metadataJob!=null){metadataJob.cancel(true);metadataJob=null;}
@@ -108,6 +136,7 @@ public class RadioService extends Service {
     private void scheduleMetadata(long token,long delay){
         handler.postDelayed(()->{
             if(token!=generation||!wantsPlay||!ready||station==null)return;
+            if(!networkAllowed()){checkNetworkPolicy();return;}
             String url=station.url;
             metadataJob=metadataWorker.submit(()->{
                 String found="";
@@ -153,11 +182,12 @@ public class RadioService extends Service {
         return b.build();
     }
     private void publish(){updateSession();getSystemService(NotificationManager.class).notify(12,notification());}
-    private void stopAll(){releasePlayer();wantsPlay=false;ready=false;title="";audio.abandonAudioFocusRequest(focus);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
+    private void stopAll(){clearSleep();releasePlayer();wantsPlay=false;ready=false;title="";audio.abandonAudioFocusRequest(focus);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onDestroy(){
         releasePlayer();audio.abandonAudioFocusRequest(focus);
         handler.removeCallbacksAndMessages(null);metadataWorker.shutdownNow();
+        try{connectivity.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}
         unregisterReceiver(noisy);session.setActive(false);session.release();if(current==this)current=null;
         getSystemService(NotificationManager.class).cancel(12);super.onDestroy();
     }

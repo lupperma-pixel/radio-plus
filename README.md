@@ -9,15 +9,16 @@ Die Installation aus dem Browser ggf. in den Android-Einstellungen erlauben. Die
 
 ## Funktionen
 - Weltweite Sendersuche über die öffentliche Radio-Browser-API (Name, Land, Genre).
-- Sechs anfangs freie, beliebig erweiterbare Speicherplätze. Tippen zum Belegen oder Abspielen; lang drücken für Ersetzen, Verschieben oder Löschen.
+- Sechs anfangs freie, beliebig erweiterbare Speicherplätze. Tippen zum Belegen oder Abspielen; lange halten und direkt auf einen anderen Speicherplatz ziehen (belegte Plätze tauschen). Zum Entfernen auf den beim Ziehen sichtbaren Papierkorb ziehen.
 - Radio im Hintergrund; native Android-Mediensteuerung, Sperrbildschirm und Benachrichtigung.
 - Titel/Interpret, sofern der Stream ICY-Metadaten liefert. Fehlt der Titel, wird die Zeile ausgeblendet.
-- Systemlautstärke, Bluetooth-Ausgabe und automatischer Hell-/Dunkelmodus.
-- Tägliche Updateprüfung (Internet); manuell durch langes Tippen auf Radio+.
+- Systemlautstärke, Bluetooth-Ausgabe, frei wählbare Darstellung (System, Hell, Dunkel).
+- Einstellungen: datensparende Sendersuche (bis 96 kbit/s), optionale Wiedergabe nur im WLAN und Sleep-Timer (15/30/60/90 Minuten).
+- Tägliche Updateprüfung (Internet); manuell in den Einstellungen.
 - Kein Konto, keine App-Werbung, keine Analyse- oder Tracking-SDKs.
 
 ## Echo verbinden
-„Alexa, Bluetooth koppeln“ sagen, dann in Radio+ auf das Lautsprechersymbol tippen und Bluetooth öffnen. Den Echo mit Android koppeln und für Medien-Audio verbinden. Die App spielt über die Systemausgabe. Direkte Alexa-WLAN-/Cast-/Multiroom-Wiedergabe ist nicht integriert.
+„Alexa, Bluetooth koppeln“ sagen, dann in Radio+ die Einstellungen öffnen und „Bluetooth & Audiogeräte“ wählen. Den Echo mit Android koppeln und für Medien-Audio verbinden. Die App spielt über die Systemausgabe. Direkte Alexa-WLAN-/Cast-/Multiroom-Wiedergabe ist nicht integriert.
 
 ## Hinweise
 Internetverbindung erforderlich; kein terrestrischer DAB+-Empfang. Senderverfügbarkeit, Geoblocking und senderseitige Werbung sind vom Anbieter abhängig. Unterstützt werden die vom Android-Mediaplayer unterstützten Streamingformate. ICY-Metadaten sind nicht bei allen Streams verfügbar. Die IP-Adresse wird technisch bedingt an Radio Browser, die ausgewählten Streamanbieter sowie GitHub bei der Updateprüfung übertragen. Manche offizielle Radio-Streams verwenden HTTP statt HTTPS. Senderdaten und Favoriten werden lokal auf dem Gerät gespeichert; keine personenbezogenen Daten werden von Radio+ gespeichert oder an einen eigenen Server übertragen.

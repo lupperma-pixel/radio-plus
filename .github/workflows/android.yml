@@ -25,8 +25,9 @@ jobs:
           export BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           bash build.sh
           mkdir -p build/test
-          javac -encoding UTF-8 -cp "build/classes:$ANDROID_JAR" -d build/test tests/de/radioplus/app/MetadataTest.java
+          javac -encoding UTF-8 -cp "build/classes:$ANDROID_JAR" -d build/test tests/de/radioplus/app/*.java
           java -cp "build/test:build/classes:$ANDROID_JAR" de.radioplus.app.MetadataTest
+          java -cp "build/test:build/classes:$ANDROID_JAR" de.radioplus.app.SlotActionsTest
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs downloads/RadioPlus.apk
           "$BUILD_TOOLS/zipalign" -c 4 downloads/RadioPlus.apk
           "$BUILD_TOOLS/aapt" dump badging downloads/RadioPlus.apk
