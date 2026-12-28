@@ -1,0 +1,40 @@
+name: Radio+ Android
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build and verify
+        env:
+          ANDROID_JAR: ${{ env.ANDROID_HOME }}/platforms/android-35/android.jar
+          BUILD_TOOLS: ${{ env.ANDROID_HOME }}/build-tools/35.0.0
+        run: |
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          export BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          bash build.sh
+          mkdir -p build/test
+          javac -encoding UTF-8 -cp "build/classes:$ANDROID_JAR" -d build/test tests/de/radioplus/app/MetadataTest.java
+          java -cp "build/test:build/classes:$ANDROID_JAR" de.radioplus.app.MetadataTest
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs downloads/RadioPlus.apk
+          "$BUILD_TOOLS/zipalign" -c 4 downloads/RadioPlus.apk
+          "$BUILD_TOOLS/aapt" dump badging downloads/RadioPlus.apk | head -n 1
+      - name: Publish signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import json;print(json.load(open("downloads/version.json"))["versionName"])')
+          if ! gh release view "v$version" >/dev/null 2>&1; then
+            gh release create "v$version" downloads/RadioPlus.apk --target "$GITHUB_SHA" --title "Radio+ $version" --notes "Signierte Android-APK. Details und Hinweise stehen in der README."
+          fi

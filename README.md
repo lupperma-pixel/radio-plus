@@ -1,1 +1,32 @@
-# radio-plus
+# Radio+
+
+Minimalistisches Internetradio für Android ab 8.0. Inspiration: klassisches funktionales Industriedesign – warmes Weiß, Anthrazit und Orange. Eigenständiges Design, keine Verbindung zu Braun.
+
+## Installation
+[Radio+ als APK herunterladen](https://github.com/lupperma-pixel/radio-plus/raw/refs/heads/main/downloads/RadioPlus.apk)
+
+Die Installation aus dem Browser ggf. in den Android-Einstellungen erlauben. Die APK ist bereits signiert. Bei Updates dieselbe Signatur verwenden, damit die Sender erhalten bleiben.
+
+## Funktionen
+- Weltweite Sendersuche über die öffentliche Radio-Browser-API (Name, Land, Genre).
+- Sechs anfangs freie, beliebig erweiterbare Speicherplätze. Tippen zum Belegen oder Abspielen; lang drücken für Ersetzen, Verschieben oder Löschen.
+- Radio im Hintergrund; native Android-Mediensteuerung, Sperrbildschirm und Benachrichtigung.
+- Titel/Interpret, sofern der Stream ICY-Metadaten liefert. Fehlt der Titel, wird die Zeile ausgeblendet.
+- Systemlautstärke, Bluetooth-Ausgabe und automatischer Hell-/Dunkelmodus.
+- Tägliche Updateprüfung (Internet); manuell durch langes Tippen auf Radio+.
+- Kein Konto, keine App-Werbung, keine Analyse- oder Tracking-SDKs.
+
+## Echo verbinden
+„Alexa, Bluetooth koppeln“ sagen, dann in Radio+ auf das Lautsprechersymbol tippen und Bluetooth öffnen. Den Echo mit Android koppeln und für Medien-Audio verbinden. Die App spielt über die Systemausgabe. Direkte Alexa-WLAN-/Cast-/Multiroom-Wiedergabe ist nicht integriert.
+
+## Hinweise
+Internetverbindung erforderlich; kein terrestrischer DAB+-Empfang. Senderverfügbarkeit, Geoblocking und senderseitige Werbung sind vom Anbieter abhängig. Unterstützt werden die vom Android-Mediaplayer unterstützten Streamingformate. ICY-Metadaten sind nicht bei allen Streams verfügbar. Die IP-Adresse wird technisch bedingt an Radio Browser, die ausgewählten Streamanbieter sowie GitHub bei der Updateprüfung übertragen. Manche offizielle Radio-Streams verwenden HTTP statt HTTPS. Senderdaten und Favoriten werden lokal auf dem Gerät gespeichert; keine personenbezogenen Daten werden von Radio+ gespeichert oder an einen eigenen Server übertragen.
+
+## Build
+Android SDK Platform 35, SDK Build Tools und JDK 17+ installieren. Ohne externe Bibliotheken:
+```bash
+export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+export BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+./build.sh
+```
+Ergebnis: build/RadioPlus-unsigned.apk. Für eine signierte Aktualisierung müssen die **privat aufbewahrte** Original-Keystore-Datei und ihr Passwort über RADIOPLUS_KEYSTORE und RADIOPLUS_KEY_PASSWORD bereitstehen. Private Schlüssel gehören nicht in dieses Repository. Die veröffentlichte APK liegt in downloads/. Die Versionsnummern in AndroidManifest.xml, MainActivity.java und downloads/version.json bei jeder Veröffentlichung erhöhen.
