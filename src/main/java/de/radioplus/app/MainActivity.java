@@ -34,9 +34,22 @@ public class MainActivity extends Activity {
     private final ArrayList<Station> found=new ArrayList<>();
     private AudioManager audio;
     private Runnable debounce;
-    private boolean night,settingsOpen;
-    private static final int VERSION_CODE=3;
-    private static final String VERSION_NAME="1.1.1";
+    private boolean night,settingsOpen,carMode=false,carBright=false,foreground=false;
+    private static final int CAR_BG=0xff000000,CAR_TILE=0xff161616,CAR_FG=0xfff2f2f2,CAR_MUTED=0xffb7b7b7;
+    private final Map<Integer,LinearLayout> carTiles=new LinkedHashMap<>();
+    private final Map<Integer,TextView> carNames=new HashMap<>();
+    private TextView carNow,carStatus,carBrightness;
+    private Symbol carPlay;
+    private int carMarked=-2;
+    private boolean carPlaying=false;
+    private final ExecutorService logoWorker=Executors.newSingleThreadExecutor();
+    private final Map<String,Bitmap> logoMemory=new HashMap<>();
+    private final Set<String> logoAttempted=new HashSet<>();
+    private final Map<String,List<ImageView>> logoTargets=new HashMap<>();
+    private final List<Future<?>> logoJobs=new ArrayList<>();
+    private int logoGeneration=0;
+    private static final int VERSION_CODE=4;
+    private static final String VERSION_NAME="1.2.0";
     private static final String DOWNLOAD_URL="https://github.com/lupperma-pixel/radio-plus/releases/latest/download/RadioPlus.apk";
     private static final int TRASH=-2,NO_DROP=-1;
     private int dragFrom=-1,dropTo=NO_DROP,homeScroll=0;
@@ -49,7 +62,6 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);audio=(AudioManager)getSystemService(AUDIO_SERVICE);setVolumeControlStream(AudioManager.STREAM_MUSIC);
         prefs=getSharedPreferences("radio_plus",MODE_PRIVATE);loadSlots();colors();showHome();
-        ui.post(tick);
         if(System.currentTimeMillis()-prefs.getLong("update_checked",0)>86400000L)checkUpdate(false);
     }
     private void colors(){
@@ -61,7 +73,7 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(night?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
     @Override public void onConfigurationChanged(Configuration c){
-        super.onConfigurationChanged(c);colors();if(settingsOpen)showSettings();else if(searching)showSearch(searchSlot,false);else showHome();
+        super.onConfigurationChanged(c);colors();if(carMode)showCarMode();else if(settingsOpen)showSettings();else if(searching)showSearch(searchSlot,false);else showHome();
     }
     private void loadSlots(){
         try{
@@ -99,12 +111,14 @@ public class MainActivity extends Activity {
         setContentView(root);root.requestApplyInsets();
     }
     private void showHome(){
+        if(carMode)leaveCarMode();
         searching=false;settingsOpen=false;timerLabel=null;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
         base();scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));home=column();home.setPadding(dp(24),dp(17),dp(24),dp(10));scroll.addView(home,new ScrollView.LayoutParams(-1,-2));
         LinearLayout header=row();
         TextView logo=text("Radio+",36,fg,true);SpannableString span=new SpannableString("Radio+");
         span.setSpan(new android.text.style.ForegroundColorSpan(accent),5,6,0);logo.setText(span);logo.setLetterSpacing(-0.06f);
         header.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
+        Symbol car=symbol("car",fg,48,"Automodus starten",v->{homeScroll=scroll.getScrollY();showCarMode();});header.addView(car,lp(48,48));
         Symbol output=symbol("settings",fg,48,"Einstellungen",v->showSettings());header.addView(output,lp(48,48));home.addView(header,lp(-1,54));
         gap(home,29);
         LinearLayout info=column();info.setGravity(Gravity.CENTER);
@@ -150,7 +164,7 @@ public class MainActivity extends Activity {
             if(e.getAction()==DragEvent.ACTION_DRAG_LOCATION){autoScroll(v,e.getY());return true;}
             return true;
         });
-        if(homeScroll>0)scroll.post(()->{if(!searching&&!settingsOpen)scroll.scrollTo(0,homeScroll);});
+        if(homeScroll>0)scroll.post(()->{if(!searching&&!settingsOpen&&!carMode)scroll.scrollTo(0,homeScroll);});
         syncPlayer();
     }
     private int freeSlot(){for(int i=0;i<slots.size();i++)if(slots.get(i)==null)return i;return slots.size();}
@@ -165,6 +179,7 @@ public class MainActivity extends Activity {
         syncPlayer();
     }
     private void syncPlayer(){
+        if(carMode){syncCar();return;}
         if(settingsOpen){updateTimerLabel();return;}
         if(searching||stationName==null)return;
         Station s=selectedStation();RadioService r=RadioService.current;boolean matching=r!=null&&s!=null&&s.same(r.station);
@@ -177,7 +192,114 @@ public class MainActivity extends Activity {
         play.kind=playing?"pause":"play";play.setContentDescription(playing?"Wiedergabe anhalten":"Wiedergabe starten");play.invalidate();
         if(!volumeTouch){volume.setMax(audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));volume.setProgress(audio.getStreamVolume(AudioManager.STREAM_MUSIC));}
     }
-    private final Runnable tick=new Runnable(){public void run(){syncPlayer();ui.postDelayed(this,450);}};
+    private final Runnable tick=new Runnable(){public void run(){syncPlayer();if(foreground)ui.postDelayed(this,carMode?1000:450);}};
+    @Override protected void onResume(){
+        super.onResume();foreground=true;if(carMode)applyCarWindow();
+        ui.removeCallbacks(tick);ui.post(tick);
+    }
+    @Override protected void onPause(){
+        foreground=false;ui.removeCallbacks(tick);
+        if(carMode)restoreCarWindow();super.onPause();
+    }
+    private void applyCarWindow(){
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams a=getWindow().getAttributes();
+        a.screenBrightness=carBright?WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE:0.35f;
+        getWindow().setAttributes(a);
+        getWindow().setStatusBarColor(CAR_BG);getWindow().setNavigationBarColor(CAR_BG);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+    }
+    private void restoreCarWindow(){
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams a=getWindow().getAttributes();a.screenBrightness=WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;getWindow().setAttributes(a);
+    }
+    private void leaveCarMode(){
+        carMode=false;restoreCarWindow();colors();
+        carTiles.clear();carNames.clear();logoTargets.clear();logoAttempted.clear();logoMemory.clear();logoGeneration++;
+        for(Future<?> job:logoJobs)job.cancel(true);logoJobs.clear();
+    }
+    private TextView carButton(String label,View.OnClickListener action){
+        TextView t=text(label,16,CAR_FG,true);t.setGravity(Gravity.CENTER);t.setBackground(shape(CAR_TILE,0,10));t.setOnClickListener(action);t.setFocusable(true);return t;
+    }
+    private void showCarMode(){
+        if(!carMode)carBright=false;
+        carMode=true;settingsOpen=false;searching=false;searchGeneration++;
+        if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
+        carTiles.clear();carNames.clear();logoTargets.clear();carMarked=-2;carPlaying=false;
+        base();root.setBackgroundColor(CAR_BG);applyCarWindow();
+        LinearLayout page=column();page.setPadding(dp(16),dp(10),dp(16),dp(10));root.addView(page,lp(-1,-1));
+        LinearLayout head=row();
+        TextView exit=carButton("‹  Beenden",v->showHome());head.addView(exit,lp(112,52));
+        TextView heading=text("Radio+",24,CAR_FG,true);heading.setGravity(Gravity.CENTER);head.addView(heading,new LinearLayout.LayoutParams(0,dp(52),1));
+        carBrightness=carButton(carBright?"Systemhell.":"Gedimmt",null);
+        carBrightness.setContentDescription(carBright?"Display dimmen":"Systemhelligkeit verwenden");carBrightness.setOnClickListener(v->{carBright=!carBright;applyCarWindow();carBrightness.setText(carBright?"Systemhell.":"Gedimmt");carBrightness.setContentDescription(carBright?"Display dimmen":"Systemhelligkeit verwenden");});
+        head.addView(carBrightness,lp(112,52));page.addView(head,lp(-1,52));gap(page,12);
+        LinearLayout control=row();control.setPadding(dp(14),dp(7),dp(7),dp(7));control.setBackground(shape(CAR_TILE,0,12));
+        LinearLayout info=column();info.setGravity(Gravity.CENTER_VERTICAL);
+        carNow=text("",25,CAR_FG,true);carNow.setMaxLines(2);carNow.setEllipsize(TextUtils.TruncateAt.END);info.addView(carNow,lp(-1,-2));
+        carStatus=text("",14,CAR_MUTED,false);carStatus.setMaxLines(2);carStatus.setEllipsize(TextUtils.TruncateAt.END);info.addView(carStatus,lp(-1,-2));
+        control.addView(info,new LinearLayout.LayoutParams(0,-1,1));
+        carPlay=symbol("play",CAR_FG,68,"Wiedergabe starten",v->{if(selectedStation()!=null){toggle();syncCar();}});carPlay.setBackground(shape(0xff333333,0,12));control.addView(carPlay,lp(68,68));
+        page.addView(control,lp(-1,90));gap(page,12);
+        ScrollView list=new ScrollView(this);list.setFillViewport(false);list.setVerticalScrollBarEnabled(false);
+        page.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout grid=column();list.addView(grid,new ScrollView.LayoutParams(-1,-2));
+        int columns=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE?3:2;
+        ArrayList<Integer> saved=new ArrayList<>();for(int i=0;i<slots.size();i++)if(slots.get(i)!=null)saved.add(i);
+        if(saved.isEmpty()){
+            TextView empty=text("Noch keine Sender gespeichert.\n\nSpeichere zuerst Sender in der normalen Radioansicht.",19,CAR_MUTED,false);empty.setGravity(Gravity.CENTER);grid.addView(empty,lp(-1,180));
+        }
+        for(int i=0;i<saved.size();i+=columns){
+            LinearLayout r=row();
+            for(int j=0;j<columns;j++){
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,dp(columns==3?124:150),1);if(j>0)size.leftMargin=dp(10);
+                if(i+j>=saved.size()){r.addView(new View(this),size);continue;}
+                final int index=saved.get(i+j);Station s=slots.get(index);
+                LinearLayout tileView=column();tileView.setGravity(Gravity.CENTER);tileView.setPadding(dp(8),dp(9),dp(8),dp(9));tileView.setBackground(shape(CAR_TILE,0,12));
+                ImageView icon=new ImageView(this);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setVisibility(View.GONE);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                tileView.addView(icon,lp(-1,columns==3?60:76));
+                TextView name=text(s.name,22,CAR_FG,true);name.setGravity(Gravity.CENTER);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);name.setAutoSizeTextTypeUniformWithConfiguration(16,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+                tileView.addView(name,new LinearLayout.LayoutParams(-1,0,1));
+                tileView.setContentDescription(s.name);tileView.setFocusable(true);tileView.setOnClickListener(v->{selected=index;saveSlots();startRadio(s);syncCar();});
+                carTiles.put(index,tileView);carNames.put(index,name);r.addView(tileView,size);loadCarLogo(s,icon);
+            }grid.addView(r,lp(-1,-2));gap(grid,10);
+        }
+        syncCar();
+    }
+    private void syncCar(){
+        if(carNow==null)return;
+        Station s=selectedStation();RadioService r=RadioService.current;boolean matching=r!=null&&s!=null&&s.same(r.station);
+        boolean playing=matching&&r.wantsPlay;
+        setChanged(carNow,s==null?"Kein Sender":s.name);
+        String msg=s==null?"Favoriten in Radio+ speichern":matching&&!r.error.isEmpty()?r.error:playing?(r.ready?"Live":"Verbindung wird aufgebaut …"):"Angehalten";
+        setChanged(carStatus,msg);
+        String kind=playing?"pause":"play";
+        if(!kind.equals(carPlay.kind)){carPlay.kind=kind;carPlay.setContentDescription(playing?"Wiedergabe anhalten":"Wiedergabe starten");carPlay.invalidate();}
+        carPlay.setEnabled(s!=null);
+        if(carMarked!=selected||carPlaying!=playing){
+            for(Map.Entry<Integer,LinearLayout> e:carTiles.entrySet()){
+                boolean active=e.getKey()==selected;
+                e.getValue().setBackground(shape(active?0xff292018:CAR_TILE,active?accent:0,12));
+                e.getValue().setSelected(active);carNames.get(e.getKey()).setTextColor(active?0xffffa46b:CAR_FG);
+            }carMarked=selected;carPlaying=playing;
+        }
+    }
+    private void setChanged(TextView t,String value){if(!value.contentEquals(t.getText()))t.setText(value);}
+    private void loadCarLogo(Station station,ImageView target){
+        String key=station.id;Bitmap existing=logoMemory.get(key);
+        if(existing!=null){target.setImageBitmap(existing);target.setVisibility(View.VISIBLE);return;}
+        List<ImageView> targets=logoTargets.get(key);
+        if(targets==null){targets=new ArrayList<>();logoTargets.put(key,targets);}
+        targets.add(target);
+        if(!logoAttempted.add(key))return;
+        final int generation=logoGeneration;
+        logoJobs.add(logoWorker.submit(()->{
+            Bitmap bitmap=StationLogo.load(getApplicationContext(),station);
+            ui.post(()->{if(!carMode||isDestroyed()||generation!=logoGeneration)return;List<ImageView> views=logoTargets.remove(key);
+                if(bitmap!=null){logoMemory.put(key,bitmap);if(views!=null)for(ImageView view:views){view.setImageBitmap(bitmap);view.setVisibility(View.VISIBLE);}}
+            });
+        }));
+    }
     private String connectedOutput(){
         try{for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(d.getType()==AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)return d.getProductName().toString();}catch(Exception ignored){}
         return "Smartphone";
@@ -396,7 +518,7 @@ public class MainActivity extends Activity {
         }
         if(more)resultButton("Weitere Sender laden",()->{if(!loading)runSearch(true);});
     }
-    @Override public void onBackPressed(){if(searching||settingsOpen)showHome();else super.onBackPressed();}
+    @Override public void onBackPressed(){if(carMode||searching||settingsOpen)showHome();else super.onBackPressed();}
     private void shareApp(){
         String message="Radio+ – kostenloses Internetradio für Android ohne App-Werbung: "+DOWNLOAD_URL;
         Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT,"Radio+ für Android").putExtra(Intent.EXTRA_TEXT,message);
@@ -413,7 +535,7 @@ public class MainActivity extends Activity {
             try{
                 c=(HttpURLConnection)new URL("https://raw.githubusercontent.com/lupperma-pixel/radio-plus/main/downloads/version.json").openConnection();c.setConnectTimeout(5000);c.setReadTimeout(5000);c.setUseCaches(false);
                 JSONObject o=new JSONObject(RadioDirectory.read(c.getInputStream(),10000));int version=o.getInt("versionCode");String name=o.optString("versionName");
-                ui.post(()->{prefs.edit().putLong("update_checked",System.currentTimeMillis()).apply();if(isFinishing()||isDestroyed())return;if(version>VERSION_CODE)dialogBuilder().setTitle("Radio+ "+name+" verfügbar").setMessage("Eine neue Version kann über GitHub installiert werden.").setPositiveButton("Herunterladen",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lupperma-pixel/radio-plus/raw/refs/heads/main/downloads/RadioPlus.apk")))).setNegativeButton("Später",null).show();else if(manual)Toast.makeText(this,"Radio+ ist aktuell.",Toast.LENGTH_SHORT).show();});
+                ui.post(()->{prefs.edit().putLong("update_checked",System.currentTimeMillis()).apply();if(isFinishing()||isDestroyed())return;if(carMode)return;if(version>VERSION_CODE)dialogBuilder().setTitle("Radio+ "+name+" verfügbar").setMessage("Eine neue Version kann über GitHub installiert werden.").setPositiveButton("Herunterladen",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lupperma-pixel/radio-plus/raw/refs/heads/main/downloads/RadioPlus.apk")))).setNegativeButton("Später",null).show();else if(manual)Toast.makeText(this,"Radio+ ist aktuell.",Toast.LENGTH_SHORT).show();});
             }catch(Exception e){if(manual)ui.post(()->Toast.makeText(this,"Updateprüfung momentan nicht möglich.",Toast.LENGTH_SHORT).show());}finally{if(c!=null)c.disconnect();}
         });
     }
@@ -431,6 +553,8 @@ public class MainActivity extends Activity {
                 case "dot":p.setStyle(Paint.Style.FILL);canvas.drawCircle(0,0,8,p);break;
                 case "play":p.setStyle(Paint.Style.FILL);x.moveTo(-5,-9);x.lineTo(9,0);x.lineTo(-5,9);x.close();canvas.drawPath(x,p);break;
                 case "pause":p.setStyle(Paint.Style.FILL);canvas.drawRoundRect(-7,-9,-2,9,0.8f,0.8f,p);canvas.drawRoundRect(2,-9,7,9,0.8f,0.8f,p);break;
+                case "car":
+                    canvas.drawRoundRect(-11,-3,11,7,3,3,p);x.moveTo(-8,-3);x.lineTo(-5,-9);x.lineTo(5,-9);x.lineTo(8,-3);canvas.drawPath(x,p);canvas.drawLine(-8,7,-8,10,p);canvas.drawLine(8,7,8,10,p);canvas.drawCircle(-6,2,1,p);canvas.drawCircle(6,2,1,p);break;
                 case "settings":
                     canvas.drawCircle(0,0,3.8f,p);
                     for(int i=0;i<8;i++){double a=i*Math.PI/4;float r=9.6f;canvas.drawLine((float)(6.4*Math.cos(a)),(float)(6.4*Math.sin(a)),(float)(r*Math.cos(a)),(float)(r*Math.sin(a)),p);}
@@ -451,5 +575,5 @@ public class MainActivity extends Activity {
             }canvas.restore();
         }
     }
-    @Override protected void onDestroy(){ui.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){ui.removeCallbacksAndMessages(null);worker.shutdownNow();logoWorker.shutdownNow();restoreCarWindow();super.onDestroy();}
 }
