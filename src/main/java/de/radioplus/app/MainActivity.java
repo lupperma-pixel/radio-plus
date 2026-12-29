@@ -352,8 +352,27 @@ public class MainActivity extends Activity {
         stopService(new Intent(this,RadioService.class));
         activePlaylist=key;spotifyMessage="Spotify · Playlist ausgewählt";
         try{
-            startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(SpotifyPlaylist.web(key))).setPackage(SpotifyPlaylist.PACKAGE));
-            spotifyMessage="Spotify · Link geöffnet";
+            final ActivityManager manager=(ActivityManager)getSystemService(ACTIVITY_SERVICE);
+            final int ownTask=getTaskId();
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(key+":play")).setPackage(SpotifyPlaylist.PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch(ActivityNotFoundException e) {
+                startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(SpotifyPlaylist.web(key))).setPackage(SpotifyPlaylist.PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            }
+            spotifyMessage="Spotify · Start angefordert";
+            ui.postDelayed(()->{
+                if(!key.equals(activePlaylist)||!carMode||isFinishing()||isDestroyed())return;
+                AudioManager audio=(AudioManager)getSystemService(AUDIO_SERVICE);
+                if(audio!=null){
+                    audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PLAY));
+                    audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_MEDIA_PLAY));
+                }
+                if(manager!=null)try{
+                    for(ActivityManager.AppTask task:manager.getAppTasks()){
+                        if(task.getTaskInfo().taskId==ownTask){task.moveToFront();break;}
+                    }
+                }catch(RuntimeException ignored){}
+            },1200);
         }catch(ActivityNotFoundException|SecurityException e){
             spotifyMessage="Spotify · App nicht verfügbar";
             Toast.makeText(this,"Spotify konnte nicht geöffnet werden.",Toast.LENGTH_LONG).show();
@@ -533,7 +552,7 @@ public class MainActivity extends Activity {
         if(previous!=null)name.setText(playlistNames.get(previous));form.addView(name,lp(-1,52));
         EditText link=new EditText(this);link.setSingleLine(true);link.setTextColor(fg);link.setHintTextColor(muted);link.setHint("Spotify-Playlist-Link");link.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
         if(previous!=null&&SpotifyPlaylist.isKey(previous))link.setText(SpotifyPlaylist.web(previous));form.addView(link,lp(-1,52));gap(form,10);
-        TextView note=text("Die Playlist öffnet sich in Spotify. Dort starten und mit Zurück oder App-Wechsel zum Automodus zurückkehren. Nur im Stand bedienen.",12,muted,false);form.addView(note,lp(-1,-2));
+        TextView note=text("Experimenteller Spotify-Start mit Rückkehrversuch. Falls nötig in Spotify manuell starten. Nur im Stand bedienen.",12,muted,false);form.addView(note,lp(-1,-2));
         ScrollView editorScroll=new ScrollView(this);editorScroll.addView(form,new ScrollView.LayoutParams(-1,-2));
         AlertDialog dialog=dialogBuilder().setTitle(previous==null?"Spotify-Playlist hinzufügen":"Playlist bearbeiten").setView(editorScroll).setPositiveButton("Speichern",null).setNegativeButton("Abbrechen",null).create();
         dialog.show();dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
