@@ -9,8 +9,8 @@ Die Installation aus dem Browser ggf. in den Android-Einstellungen erlauben. Die
 
 ## Funktionen
 - Weltweite Sendersuche über die öffentliche Radio-Browser-API (Name, Land, Genre).
-- Sechs anfangs freie, beliebig erweiterbare Speicherplätze. Tippen zum Belegen oder Abspielen; lange halten und direkt auf einen anderen Speicherplatz ziehen (belegte Plätze tauschen). Zum Entfernen auf den beim Ziehen sichtbaren Papierkorb ziehen.
-- Manuell startbarer Automodus über das Autosymbol: große Favoriten mit verfügbaren Senderlogos, dunkle Oberfläche, gedimmtes Display (Systemhelligkeit umschaltbar) und Display bleibt im Vordergrund an. Logos werden lokal zwischengespeichert; fehlen sie, bleibt der Sendername sichtbar. Nur im Stand bedienen.
+- Beliebig viele Radiosender: bis sechs Plätze werden freie Kacheln angezeigt, ab sechs belegten Plätzen nur gespeicherte Sender. Neue Sender über die Sendersuche hinzufügen. Tippen zum Belegen oder Abspielen; lange halten und direkt auf einen anderen Speicherplatz ziehen (belegte Plätze tauschen). Zum Entfernen auf den beim Ziehen sichtbaren Papierkorb ziehen.
+- Manuell startbarer Automodus über das Autosymbol: bis zu acht separat in den Einstellungen unter „Automodus konfigurieren“ ausgewählte, frei anordenbare Favoriten. Die erste Belegung übernimmt bis zu acht vorhandene Sender; die Ansicht passt sich ohne Scrollen an Hoch- und Querformat an. Ein aus der normalen Radiosammlung vollständig gelöschter Sender entfällt auch im Automodus. Große Kacheln mit verfügbaren Senderlogos, dunkle Oberfläche, gedimmtes Display (Systemhelligkeit umschaltbar) und Display bleibt im Vordergrund an. Logos werden lokal zwischengespeichert; fehlen sie, bleibt der Sendername sichtbar. Nur im Stand bedienen.
 - Radio im Hintergrund; native Android-Mediensteuerung, Sperrbildschirm und Benachrichtigung.
 - Titel/Interpret, sofern der Stream ICY-Metadaten liefert. Fehlt der Titel, wird die Zeile ausgeblendet.
 - Systemlautstärke, Bluetooth-Ausgabe, frei wählbare Darstellung (System, Hell, Dunkel).

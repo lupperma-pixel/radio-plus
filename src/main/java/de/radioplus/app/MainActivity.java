@@ -25,6 +25,9 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
     private SharedPreferences prefs;
     private final ArrayList<Station> slots=new ArrayList<>();
+    private final ArrayList<String> carFavorites=new ArrayList<>();
+    private static final String CAR_PREF="car_favorites_v1";
+    private boolean carConfigOpen=false;
     private int selected=-1,searchSlot=-1,searchGeneration=0,offset=0;
     private String country="DE",genre="",query="";
     private boolean searching=false,loading=false,more=false,volumeTouch=false;
@@ -48,8 +51,8 @@ public class MainActivity extends Activity {
     private final Map<String,List<ImageView>> logoTargets=new HashMap<>();
     private final List<Future<?>> logoJobs=new ArrayList<>();
     private int logoGeneration=0;
-    private static final int VERSION_CODE=4;
-    private static final String VERSION_NAME="1.2.0";
+    private static final int VERSION_CODE=5;
+    private static final String VERSION_NAME="1.3.0";
     private static final String DOWNLOAD_URL="https://github.com/lupperma-pixel/radio-plus/releases/latest/download/RadioPlus.apk";
     private static final int TRASH=-2,NO_DROP=-1;
     private int dragFrom=-1,dropTo=NO_DROP,homeScroll=0;
@@ -61,7 +64,7 @@ public class MainActivity extends Activity {
     private int dp(float d){return Math.round(d*getResources().getDisplayMetrics().density);}
     @Override public void onCreate(Bundle b){
         super.onCreate(b);audio=(AudioManager)getSystemService(AUDIO_SERVICE);setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        prefs=getSharedPreferences("radio_plus",MODE_PRIVATE);loadSlots();colors();showHome();
+        prefs=getSharedPreferences("radio_plus",MODE_PRIVATE);loadSlots();loadCarFavorites();colors();showHome();
         if(System.currentTimeMillis()-prefs.getLong("update_checked",0)>86400000L)checkUpdate(false);
     }
     private void colors(){
@@ -73,18 +76,38 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(night?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
     @Override public void onConfigurationChanged(Configuration c){
-        super.onConfigurationChanged(c);colors();if(carMode)showCarMode();else if(settingsOpen)showSettings();else if(searching)showSearch(searchSlot,false);else showHome();
+        super.onConfigurationChanged(c);colors();if(carMode)showCarMode();else if(carConfigOpen)showCarConfig();else if(settingsOpen)showSettings();else if(searching)showSearch(searchSlot,false);else showHome();
     }
     private void loadSlots(){
         try{
             JSONArray json=new JSONArray(prefs.getString("slots","[]"));
             for(int i=0;i<json.length();i++){Station s=json.isNull(i)?null:Station.read(json.getJSONObject(i));slots.add(s!=null&&Station.isStream(s.url)?s:null);}
         }catch(Exception ignored){slots.clear();}
-        while(slots.size()<6||slots.size()%2!=0)slots.add(null);
-        selected=prefs.getInt("selected",-1);
+        selected=SlotActions.normalize(slots,prefs.getInt("selected",-1));
         if(selected>=slots.size()||selected<0||slots.get(selected)==null){selected=-1;for(int i=0;i<slots.size();i++)if(slots.get(i)!=null){selected=i;break;}}
     }
+    private void loadCarFavorites(){
+        carFavorites.clear();
+        if(!prefs.contains(CAR_PREF)){
+            carFavorites.addAll(CarFavorites.initial(slots));
+            if(!carFavorites.isEmpty())saveCarFavorites();
+            return;
+        }
+        try{JSONArray a=new JSONArray(prefs.getString(CAR_PREF,"[]"));for(int i=0;i<a.length();i++)CarFavorites.add(carFavorites,a.getString(i));}
+        catch(JSONException ignored){}
+        CarFavorites.reconcile(carFavorites,slots);
+    }
+    private void saveCarFavorites(){
+        JSONArray a=new JSONArray();for(String id:carFavorites)a.put(id);
+        prefs.edit().putString(CAR_PREF,a.toString()).apply();
+    }
     private void saveSlots(){
+        selected=SlotActions.normalize(slots,selected);
+        if(!prefs.contains(CAR_PREF)){
+            carFavorites.clear();carFavorites.addAll(CarFavorites.initial(slots));
+        }else{
+            CarFavorites.reconcile(carFavorites,slots);saveCarFavorites();
+        }
         JSONArray a=new JSONArray();for(Station s:slots)a.put(s==null?JSONObject.NULL:s.json());
         prefs.edit().putString("slots",a.toString()).putInt("selected",selected).apply();
     }
@@ -112,13 +135,14 @@ public class MainActivity extends Activity {
     }
     private void showHome(){
         if(carMode)leaveCarMode();
-        searching=false;settingsOpen=false;timerLabel=null;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
+        searching=false;settingsOpen=false;carConfigOpen=false;timerLabel=null;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
         base();scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));home=column();home.setPadding(dp(24),dp(17),dp(24),dp(10));scroll.addView(home,new ScrollView.LayoutParams(-1,-2));
         LinearLayout header=row();
         TextView logo=text("Radio+",36,fg,true);SpannableString span=new SpannableString("Radio+");
         span.setSpan(new android.text.style.ForegroundColorSpan(accent),5,6,0);logo.setText(span);logo.setLetterSpacing(-0.06f);
         header.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
         Symbol car=symbol("car",fg,48,"Automodus starten",v->{homeScroll=scroll.getScrollY();showCarMode();});header.addView(car,lp(48,48));
+        car.setOnLongClickListener(v->{homeScroll=scroll.getScrollY();showCarConfig();return true;});
         Symbol output=symbol("settings",fg,48,"Einstellungen",v->showSettings());header.addView(output,lp(48,48));home.addView(header,lp(-1,54));
         gap(home,29);
         LinearLayout info=column();info.setGravity(Gravity.CENTER);
@@ -138,7 +162,7 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar s){volumeTouch=false;}
         });audioRow.addView(volume,new LinearLayout.LayoutParams(0,dp(44),1));home.addView(audioRow,lp(-1,44));gap(home,13);divider(home);gap(home,17);
         for(int i=0;i<slots.size();i+=2){
-            LinearLayout two=row();for(int j=i;j<i+2;j++){
+            LinearLayout two=row();for(int j=i;j<Math.min(i+2,slots.size());j++){
                 final int index=j;Station s=slots.get(index);boolean active=s!=null&&index==selected;
                 LinearLayout button=column();button.setGravity(Gravity.CENTER_VERTICAL);button.setPadding(dp(13),dp(7),dp(13),dp(7));button.setBackground(shape(active?fg:(s==null?bg:tile),active?fg:line,3));button.setClickable(true);button.setFocusable(true);
                 if(s==null){button.setGravity(Gravity.CENTER);button.addView(symbol("plus",muted,25,"",null),lp(25,25));button.setContentDescription("Freien Speicherplatz "+(index+1)+" belegen");}
@@ -164,7 +188,7 @@ public class MainActivity extends Activity {
             if(e.getAction()==DragEvent.ACTION_DRAG_LOCATION){autoScroll(v,e.getY());return true;}
             return true;
         });
-        if(homeScroll>0)scroll.post(()->{if(!searching&&!settingsOpen&&!carMode)scroll.scrollTo(0,homeScroll);});
+        if(homeScroll>0)scroll.post(()->{if(!searching&&!settingsOpen&&!carMode&&!carConfigOpen)scroll.scrollTo(0,homeScroll);});
         syncPlayer();
     }
     private int freeSlot(){for(int i=0;i<slots.size();i++)if(slots.get(i)==null)return i;return slots.size();}
@@ -180,6 +204,7 @@ public class MainActivity extends Activity {
     }
     private void syncPlayer(){
         if(carMode){syncCar();return;}
+        if(carConfigOpen)return;
         if(settingsOpen){updateTimerLabel();return;}
         if(searching||stationName==null)return;
         Station s=selectedStation();RadioService r=RadioService.current;boolean matching=r!=null&&s!=null&&s.same(r.station);
@@ -223,46 +248,52 @@ public class MainActivity extends Activity {
     }
     private void showCarMode(){
         if(!carMode)carBright=false;
-        carMode=true;settingsOpen=false;searching=false;searchGeneration++;
+        if(!carMode&&!prefs.contains(CAR_PREF)&&!carFavorites.isEmpty())saveCarFavorites();
+        carMode=true;carConfigOpen=false;settingsOpen=false;searching=false;searchGeneration++;
         if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
         carTiles.clear();carNames.clear();logoTargets.clear();carMarked=-2;carPlaying=false;
         base();root.setBackgroundColor(CAR_BG);applyCarWindow();
-        LinearLayout page=column();page.setPadding(dp(16),dp(10),dp(16),dp(10));root.addView(page,lp(-1,-1));
+        boolean landscape=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
+        int headerHeight=landscape?46:52,controlHeight=landscape?68:90,playSize=landscape?54:68,spacing=landscape?8:12;
+        LinearLayout page=column();page.setPadding(dp(16),dp(landscape?6:10),dp(16),dp(landscape?6:10));root.addView(page,lp(-1,-1));
         LinearLayout head=row();
-        TextView exit=carButton("‹  Beenden",v->showHome());head.addView(exit,lp(112,52));
-        TextView heading=text("Radio+",24,CAR_FG,true);heading.setGravity(Gravity.CENTER);head.addView(heading,new LinearLayout.LayoutParams(0,dp(52),1));
+        TextView exit=carButton("‹  Beenden",v->showHome());head.addView(exit,lp(112,headerHeight));
+        TextView heading=text("Radio+",24,CAR_FG,true);heading.setGravity(Gravity.CENTER);head.addView(heading,new LinearLayout.LayoutParams(0,dp(headerHeight),1));
         carBrightness=carButton(carBright?"Systemhell.":"Gedimmt",null);
         carBrightness.setContentDescription(carBright?"Display dimmen":"Systemhelligkeit verwenden");carBrightness.setOnClickListener(v->{carBright=!carBright;applyCarWindow();carBrightness.setText(carBright?"Systemhell.":"Gedimmt");carBrightness.setContentDescription(carBright?"Display dimmen":"Systemhelligkeit verwenden");});
-        head.addView(carBrightness,lp(112,52));page.addView(head,lp(-1,52));gap(page,12);
+        head.addView(carBrightness,lp(112,headerHeight));page.addView(head,lp(-1,headerHeight));gap(page,spacing);
         LinearLayout control=row();control.setPadding(dp(14),dp(7),dp(7),dp(7));control.setBackground(shape(CAR_TILE,0,12));
         LinearLayout info=column();info.setGravity(Gravity.CENTER_VERTICAL);
-        carNow=text("",25,CAR_FG,true);carNow.setMaxLines(2);carNow.setEllipsize(TextUtils.TruncateAt.END);info.addView(carNow,lp(-1,-2));
+        carNow=text("",landscape?21:25,CAR_FG,true);carNow.setMaxLines(2);carNow.setEllipsize(TextUtils.TruncateAt.END);info.addView(carNow,lp(-1,-2));
         carStatus=text("",14,CAR_MUTED,false);carStatus.setMaxLines(2);carStatus.setEllipsize(TextUtils.TruncateAt.END);info.addView(carStatus,lp(-1,-2));
         control.addView(info,new LinearLayout.LayoutParams(0,-1,1));
-        carPlay=symbol("play",CAR_FG,68,"Wiedergabe starten",v->{if(selectedStation()!=null){toggle();syncCar();}});carPlay.setBackground(shape(0xff333333,0,12));control.addView(carPlay,lp(68,68));
-        page.addView(control,lp(-1,90));gap(page,12);
-        ScrollView list=new ScrollView(this);list.setFillViewport(false);list.setVerticalScrollBarEnabled(false);
-        page.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout grid=column();list.addView(grid,new ScrollView.LayoutParams(-1,-2));
-        int columns=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE?3:2;
-        ArrayList<Integer> saved=new ArrayList<>();for(int i=0;i<slots.size();i++)if(slots.get(i)!=null)saved.add(i);
+        carPlay=symbol("play",CAR_FG,playSize,"Wiedergabe starten",v->{if(selectedStation()!=null){toggle();syncCar();}});carPlay.setBackground(shape(0xff333333,0,12));control.addView(carPlay,lp(playSize,playSize));
+        page.addView(control,lp(-1,controlHeight));gap(page,spacing);
+        LinearLayout grid=column();page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
+        ArrayList<Integer> saved=new ArrayList<>();
+        for(String id:carFavorites){int index=CarFavorites.indexOf(slots,id);if(index>=0)saved.add(index);}
+        int columns=CarFavorites.columns(saved.size(),landscape);
         if(saved.isEmpty()){
-            TextView empty=text("Noch keine Sender gespeichert.\n\nSpeichere zuerst Sender in der normalen Radioansicht.",19,CAR_MUTED,false);empty.setGravity(Gravity.CENTER);grid.addView(empty,lp(-1,180));
+            TextView empty=text("Keine Sender im Automodus.\n\nWähle deine Favoriten in den Einstellungen unter Automodus konfigurieren.",19,CAR_MUTED,false);empty.setGravity(Gravity.CENTER);
+            grid.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
         }
         for(int i=0;i<saved.size();i+=columns){
             LinearLayout r=row();
-            for(int j=0;j<columns;j++){
-                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,dp(columns==3?124:150),1);if(j>0)size.leftMargin=dp(10);
-                if(i+j>=saved.size()){r.addView(new View(this),size);continue;}
-                final int index=saved.get(i+j);Station s=slots.get(index);
-                LinearLayout tileView=column();tileView.setGravity(Gravity.CENTER);tileView.setPadding(dp(8),dp(9),dp(8),dp(9));tileView.setBackground(shape(CAR_TILE,0,12));
+            int rowCount=Math.min(columns,saved.size()-i);
+            for(int j=0;j<rowCount;j++){
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-1,1);if(j>0)size.leftMargin=dp(10);
+                final int index=saved.get(i+j);Station station=slots.get(index);
+                LinearLayout tileView=column();tileView.setGravity(Gravity.CENTER);tileView.setPadding(dp(8),dp(landscape?5:9),dp(8),dp(landscape?5:9));tileView.setBackground(shape(CAR_TILE,0,12));
                 ImageView icon=new ImageView(this);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setVisibility(View.GONE);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                tileView.addView(icon,lp(-1,columns==3?60:76));
-                TextView name=text(s.name,22,CAR_FG,true);name.setGravity(Gravity.CENTER);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);name.setAutoSizeTextTypeUniformWithConfiguration(16,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-                tileView.addView(name,new LinearLayout.LayoutParams(-1,0,1));
-                tileView.setContentDescription(s.name);tileView.setFocusable(true);tileView.setOnClickListener(v->{selected=index;saveSlots();startRadio(s);syncCar();});
-                carTiles.put(index,tileView);carNames.put(index,name);r.addView(tileView,size);loadCarLogo(s,icon);
-            }grid.addView(r,lp(-1,-2));gap(grid,10);
+                LinearLayout.LayoutParams iconSize=new LinearLayout.LayoutParams(-1,0,0.55f);
+                tileView.addView(icon,iconSize);
+                TextView name=text(station.name,22,CAR_FG,true);name.setGravity(Gravity.CENTER);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);name.setAutoSizeTextTypeUniformWithConfiguration(12,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+                tileView.addView(name,new LinearLayout.LayoutParams(-1,0,0.45f));
+                tileView.setContentDescription(station.name);tileView.setFocusable(true);tileView.setOnClickListener(v->{selected=index;saveSlots();startRadio(station);syncCar();});
+                carTiles.put(index,tileView);carNames.put(index,name);r.addView(tileView,size);loadCarLogo(station,icon);
+            }
+            LinearLayout.LayoutParams rowSize=new LinearLayout.LayoutParams(-1,0,1);if(i+columns<saved.size())rowSize.bottomMargin=dp(landscape?8:10);
+            grid.addView(r,rowSize);
         }
         syncCar();
     }
@@ -306,12 +337,16 @@ public class MainActivity extends Activity {
     }
     private AlertDialog.Builder dialogBuilder(){return new AlertDialog.Builder(this,night?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert);}
     private void showSettings(){
-        if(!settingsOpen&&scroll!=null)homeScroll=scroll.getScrollY();
+        boolean fromConfig=carConfigOpen;carConfigOpen=false;
+        if(!fromConfig&&!settingsOpen&&scroll!=null)homeScroll=scroll.getScrollY();
         settingsOpen=true;searching=false;searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
         base();LinearLayout page=column();page.setPadding(dp(24),dp(17),dp(24),dp(12));root.addView(page,lp(-1,-1));
         LinearLayout head=row();head.addView(symbol("back",fg,44,"Zurück",v->showHome()),lp(44,48));head.addView(text("Einstellungen",25,fg,true),new LinearLayout.LayoutParams(0,dp(50),1));page.addView(head,lp(-1,52));
         ScrollView settingsScroll=new ScrollView(this);settingsScroll.setFillViewport(true);page.addView(settingsScroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout body=column();settingsScroll.addView(body,new ScrollView.LayoutParams(-1,-2));gap(body,14);
+        section(body,"Automodus");
+        settingLink(body,"Automodus konfigurieren",carFavorites.size()+" von "+CarFavorites.LIMIT+" Kacheln belegt",this::showCarConfig);
+        gap(body,10);divider(body);gap(body,16);
         section(body,"Darstellung");
         body.addView(text("Erscheinungsbild",16,fg,true),lp(-1,34));
         LinearLayout appearance=row();
@@ -345,6 +380,56 @@ public class MainActivity extends Activity {
         settingLink(body,"Radio+ teilen","Downloadlink verschicken",this::shareApp);
         settingLink(body,"Über Radio+",null,()->about());
         gap(body,15);
+    }
+    private void showCarConfig(){
+        if(carMode)leaveCarMode();
+        if(!prefs.contains(CAR_PREF))saveCarFavorites();
+        carConfigOpen=true;settingsOpen=false;searching=false;timerLabel=null;
+        searchGeneration++;if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
+        base();LinearLayout page=column();page.setPadding(dp(24),dp(17),dp(24),dp(12));root.addView(page,lp(-1,-1));
+        LinearLayout head=row();head.addView(symbol("back",fg,44,"Zurück",v->showSettings()),lp(44,48));
+        TextView heading=text("Automodus konfigurieren",23,fg,true);heading.setMaxLines(2);head.addView(heading,new LinearLayout.LayoutParams(0,dp(62),1));page.addView(head,lp(-1,62));
+        TextView count=text(carFavorites.size()+" von "+CarFavorites.LIMIT+" Kacheln belegt",14,muted,false);page.addView(count,lp(-1,32));
+        TextView help=text("Reihenfolge durch Halten und Ziehen ändern. Nur hier konfigurierte Sender werden im Automodus angezeigt.",13,muted,false);page.addView(help,lp(-1,-2));gap(page,14);
+        ScrollView list=new ScrollView(this);page.addView(list,new LinearLayout.LayoutParams(-1,0,1));LinearLayout body=column();list.addView(body,new ScrollView.LayoutParams(-1,-2));
+        if(carFavorites.isEmpty()){TextView empty=text("Noch keine Kachel ausgewählt.",16,muted,false);body.addView(empty,lp(-1,64));}
+        final int[] drag={-1,-1};
+        for(int i=0;i<carFavorites.size();i++){
+            final int index=i;int stationIndex=CarFavorites.indexOf(slots,carFavorites.get(i));if(stationIndex<0)continue;
+            Station station=slots.get(stationIndex);
+            LinearLayout item=row();item.setPadding(dp(4),dp(4),dp(4),dp(4));item.setBackground(shape(tile,line,6));
+            Symbol handle=symbol("grip",muted,34,"Kachel halten und verschieben",null);item.addView(handle,lp(36,52));
+            TextView title=text(station.name,16,fg,true);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);item.addView(title,new LinearLayout.LayoutParams(0,dp(58),1));
+            if(index>0)item.addView(symbol("up",muted,36,"Nach oben verschieben",v->{CarFavorites.move(carFavorites,index,index-1);saveCarFavorites();showCarConfig();}),lp(36,48));
+            if(index<carFavorites.size()-1)item.addView(symbol("down",muted,36,"Nach unten verschieben",v->{CarFavorites.move(carFavorites,index,index+1);saveCarFavorites();showCarConfig();}),lp(36,48));
+            item.addView(symbol("close",deleteColor,38,"Aus Automodus entfernen",v->{carFavorites.remove(index);saveCarFavorites();showCarConfig();}),lp(40,48));
+            View.OnLongClickListener begin=v->{drag[0]=index;drag[1]=-1;boolean ok=item.startDragAndDrop(ClipData.newPlainText("Automodus",""),new View.DragShadowBuilder(item),drag,0);if(ok)item.setAlpha(.45f);else drag[0]=-1;return ok;};
+            item.setOnLongClickListener(begin);handle.setOnLongClickListener(begin);title.setOnLongClickListener(begin);
+            item.setOnDragListener((v,e)->{
+                if(e.getLocalState()!=drag)return false;
+                switch(e.getAction()){
+                    case DragEvent.ACTION_DRAG_STARTED:return true;
+                    case DragEvent.ACTION_DRAG_ENTERED:item.setBackground(shape(tile,accent,6));return true;
+                    case DragEvent.ACTION_DRAG_EXITED:item.setBackground(shape(tile,line,6));return true;
+                    case DragEvent.ACTION_DROP:drag[1]=index;return true;
+                    case DragEvent.ACTION_DRAG_ENDED:item.setAlpha(1f);item.setBackground(shape(tile,line,6));if(index==drag[0]){
+                        int from=drag[0],to=drag[1];drag[0]=-1;drag[1]=-1;if(e.getResult()&&CarFavorites.move(carFavorites,from,to)){saveCarFavorites();ui.post(()->{if(carConfigOpen)showCarConfig();});}
+                    }return true;
+                    default:return true;
+                }
+            });
+            body.addView(item,lp(-1,66));gap(body,8);
+        }
+        boolean canAdd=carFavorites.size()<CarFavorites.LIMIT;
+        TextView add=option(canAdd?"+  Radiosender hinzufügen":"Alle 8 Kacheln belegt",false,v->{if(canAdd)chooseCarStation();});add.setEnabled(canAdd);if(!canAdd)add.setAlpha(.6f);
+        page.addView(add,lp(-1,52));gap(page,8);
+        TextView preview=option("Automodus öffnen",true,v->showCarMode());page.addView(preview,lp(-1,52));
+    }
+    private void chooseCarStation(){
+        if(carFavorites.size()>=CarFavorites.LIMIT)return;
+        ArrayList<String> ids=new ArrayList<>();for(Station s:slots)if(s!=null&&!carFavorites.contains(s.id))ids.add(s.id);
+        if(ids.isEmpty()){dialogBuilder().setTitle("Keine weiteren Favoriten").setMessage("Speichere zuerst weitere Radiosender über die normale Sendersuche.").setPositiveButton("OK",null).show();return;}
+        showPicker("Radiosender auswählen",ids,id->{int i=CarFavorites.indexOf(slots,id);return i<0?"":slots.get(i).name;},"",id->{if(CarFavorites.add(carFavorites,id)){saveCarFavorites();showCarConfig();}});
     }
     private void section(LinearLayout parent,String name){
         TextView t=text(name.toUpperCase(Locale.GERMAN),11,muted,true);t.setLetterSpacing(0.055f);parent.addView(t,lp(-1,25));
@@ -440,7 +525,7 @@ public class MainActivity extends Activity {
     private void saveSearchResult(Station s){
         for(int i=0;i<slots.size();i++)if(s.same(slots.get(i))&&i!=searchSlot){Toast.makeText(this,"Bereits gespeichert",Toast.LENGTH_SHORT).show();return;}
         if(searchSlot<slots.size()&&slots.get(searchSlot)!=null){Toast.makeText(this,"Speicherplatz ist belegt",Toast.LENGTH_SHORT).show();return;}
-        while(slots.size()<=searchSlot||slots.size()%2!=0)slots.add(null);
+        while(slots.size()<=searchSlot)slots.add(null);
         slots.set(searchSlot,s);
         if(selected<0)selected=searchSlot;
         saveSlots();showHome();
@@ -518,7 +603,7 @@ public class MainActivity extends Activity {
         }
         if(more)resultButton("Weitere Sender laden",()->{if(!loading)runSearch(true);});
     }
-    @Override public void onBackPressed(){if(carMode||searching||settingsOpen)showHome();else super.onBackPressed();}
+    @Override public void onBackPressed(){if(carConfigOpen)showSettings();else if(carMode||searching||settingsOpen)showHome();else super.onBackPressed();}
     private void shareApp(){
         String message="Radio+ – kostenloses Internetradio für Android ohne App-Werbung: "+DOWNLOAD_URL;
         Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT,"Radio+ für Android").putExtra(Intent.EXTRA_TEXT,message);
@@ -535,7 +620,7 @@ public class MainActivity extends Activity {
             try{
                 c=(HttpURLConnection)new URL("https://raw.githubusercontent.com/lupperma-pixel/radio-plus/main/downloads/version.json").openConnection();c.setConnectTimeout(5000);c.setReadTimeout(5000);c.setUseCaches(false);
                 JSONObject o=new JSONObject(RadioDirectory.read(c.getInputStream(),10000));int version=o.getInt("versionCode");String name=o.optString("versionName");
-                ui.post(()->{prefs.edit().putLong("update_checked",System.currentTimeMillis()).apply();if(isFinishing()||isDestroyed())return;if(carMode)return;if(version>VERSION_CODE)dialogBuilder().setTitle("Radio+ "+name+" verfügbar").setMessage("Eine neue Version kann über GitHub installiert werden.").setPositiveButton("Herunterladen",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lupperma-pixel/radio-plus/raw/refs/heads/main/downloads/RadioPlus.apk")))).setNegativeButton("Später",null).show();else if(manual)Toast.makeText(this,"Radio+ ist aktuell.",Toast.LENGTH_SHORT).show();});
+                ui.post(()->{prefs.edit().putLong("update_checked",System.currentTimeMillis()).apply();if(isFinishing()||isDestroyed())return;if(carMode||carConfigOpen)return;if(version>VERSION_CODE)dialogBuilder().setTitle("Radio+ "+name+" verfügbar").setMessage("Eine neue Version kann über GitHub installiert werden.").setPositiveButton("Herunterladen",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/lupperma-pixel/radio-plus/raw/refs/heads/main/downloads/RadioPlus.apk")))).setNegativeButton("Später",null).show();else if(manual)Toast.makeText(this,"Radio+ ist aktuell.",Toast.LENGTH_SHORT).show();});
             }catch(Exception e){if(manual)ui.post(()->Toast.makeText(this,"Updateprüfung momentan nicht möglich.",Toast.LENGTH_SHORT).show());}finally{if(c!=null)c.disconnect();}
         });
     }
@@ -568,6 +653,8 @@ public class MainActivity extends Activity {
                 case "back":canvas.drawLine(-9,0,9,0,p);canvas.drawLine(-9,0,-2,-7,p);canvas.drawLine(-9,0,-2,7,p);break;
                 case "close":canvas.drawLine(-7,-7,7,7,p);canvas.drawLine(-7,7,7,-7,p);break;
                 case "chevron":canvas.drawLine(-3,-6,3,0,p);canvas.drawLine(3,0,-3,6,p);break;
+                case "grip":p.setStyle(Paint.Style.FILL);for(int k=-1;k<=1;k++){canvas.drawCircle(-3,k*6,1.4f,p);canvas.drawCircle(3,k*6,1.4f,p);}break;
+                case "up":canvas.drawLine(-6,3,0,-3,p);canvas.drawLine(0,-3,6,3,p);break;
                 case "down":canvas.drawLine(-6,-3,0,3,p);canvas.drawLine(0,3,6,-3,p);break;
                 case "check":canvas.drawLine(-8,0,-2,6,p);canvas.drawLine(-2,6,9,-7,p);break;
                 case "globe":canvas.drawCircle(0,0,10,p);canvas.drawOval(-4,-10,4,10,p);canvas.drawLine(-10,0,10,0,p);break;

@@ -19,6 +19,14 @@ public class SlotActionsTest{
         selected=SlotActions.delete(a,6,6);
         expect(selected==-1&&a.size()==6,"trim extra empty row");
         expect(SlotActions.move(a,-1,0,5)==-1&&a.size()==6,"empty slot cannot drag");
+        ArrayList<String> many=new ArrayList<>(Arrays.asList("A",null,"B","C","D","E","F",null,"G",null));
+        selected=SlotActions.normalize(many,8);
+        expect(many.equals(Arrays.asList("A","B","C","D","E","F","G"))&&selected==6,"compact old sparse slots and retain selected");
+        selected=SlotActions.delete(many,selected,2);
+        expect(many.size()==6&&!many.contains(null)&&selected==5,"six filled slots, no blanks");
+        selected=SlotActions.delete(many,selected,0);
+        expect(many.size()==6&&many.get(0)==null&&selected==5,"five favorites restore one blank");
         System.out.println("PASS: move, swap, active station preservation, deletion, empty row cleanup");
+        CarFavoritesTest.main(args);
     }
 }

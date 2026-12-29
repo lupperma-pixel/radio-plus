@@ -1,6 +1,7 @@
 package de.radioplus.app;
 
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 
 final class SlotActions {
@@ -10,12 +11,22 @@ final class SlotActions {
         Collections.swap(slots,from,to);
         return selected==from?to:selected==to?from:selected;
     }
+    // A minimum of six slots; once filled, show only occupied slots.
+    static <T> int normalize(List<T> slots,int selected){
+        int count=0;for(T value:slots)if(value!=null)count++;
+        if(count>=6||slots.size()>6){
+            ArrayList<T> compact=new ArrayList<>();int next=-1;
+            for(int i=0;i<slots.size();i++)if(slots.get(i)!=null){
+                if(i==selected)next=compact.size();compact.add(slots.get(i));
+            }
+            slots.clear();slots.addAll(compact);selected=next;
+        }
+        while(slots.size()<6)slots.add(null);
+        return selected;
+    }
     static <T> int delete(List<T> slots,int selected,int index){
         if(index<0||index>=slots.size()||slots.get(index)==null)return selected;
         slots.set(index,null);
-        while(slots.size()>6&&slots.get(slots.size()-1)==null&&slots.get(slots.size()-2)==null){
-            slots.remove(slots.size()-1);slots.remove(slots.size()-1);
-        }
-        return selected==index?-1:selected;
+        return normalize(slots,selected==index?-1:selected);
     }
 }
