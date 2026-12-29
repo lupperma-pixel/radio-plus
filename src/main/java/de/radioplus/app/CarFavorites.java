@@ -1,8 +1,9 @@
 package de.radioplus.app;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.Collections;
 
 /** Ordered, independently configured selection of stations from the radio library. */
 final class CarFavorites {
@@ -22,8 +23,11 @@ final class CarFavorites {
         return -1;
     }
     static void reconcile(List<String> ids,List<Station> slots){
+        reconcile(ids,slots,Collections.emptySet());
+    }
+    static void reconcile(List<String> ids,List<Station> slots,Set<String> playlists){
         ArrayList<String> clean=new ArrayList<>();
-        for(String id:ids)if(indexOf(slots,id)>=0)add(clean,id);
+        for(String id:ids)if(indexOf(slots,id)>=0||(SpotifyPlaylist.isKey(id)&&playlists.contains(id)))add(clean,id);
         ids.clear();ids.addAll(clean);
     }
     static boolean move(List<String> ids,int from,int to){

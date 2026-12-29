@@ -28,5 +28,6 @@ public class SlotActionsTest{
         expect(many.size()==6&&many.get(0)==null&&selected==5,"five favorites restore one blank");
         System.out.println("PASS: move, swap, active station preservation, deletion, empty row cleanup");
         CarFavoritesTest.main(args);
+        SpotifyPlaylistTest.main(args);
     }
 }

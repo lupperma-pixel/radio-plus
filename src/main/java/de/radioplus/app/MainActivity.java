@@ -6,6 +6,8 @@ import android.content.res.Configuration;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.media.*;
+import android.media.session.MediaController;
+import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
@@ -26,6 +28,13 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private final ArrayList<Station> slots=new ArrayList<>();
     private final ArrayList<String> carFavorites=new ArrayList<>();
+    private final Map<String,String> playlistNames=new HashMap<>();
+    private static final int SPOTIFY_GREEN=0xff1ed760;
+    private SpotifyMedia spotifyMedia;
+    private String activePlaylist=null,spotifyMessage="";
+    private boolean spotifyPending=false,spotifyObserved=false,mediaSettingsPending=false;
+    private int spotifyGeneration=0;
+    private Symbol carOpenPlaylist;
     private static final String CAR_PREF="car_favorites_v1";
     private boolean carConfigOpen=false;
     private int selected=-1,searchSlot=-1,searchGeneration=0,offset=0;
@@ -39,11 +48,11 @@ public class MainActivity extends Activity {
     private Runnable debounce;
     private boolean night,settingsOpen,carMode=false,carBright=false,foreground=false;
     private static final int CAR_BG=0xff000000,CAR_TILE=0xff161616,CAR_FG=0xfff2f2f2,CAR_MUTED=0xffb7b7b7;
-    private final Map<Integer,LinearLayout> carTiles=new LinkedHashMap<>();
-    private final Map<Integer,TextView> carNames=new HashMap<>();
+    private final Map<String,LinearLayout> carTiles=new LinkedHashMap<>();
+    private final Map<String,TextView> carNames=new HashMap<>();
     private TextView carNow,carStatus,carBrightness;
     private Symbol carPlay;
-    private int carMarked=-2;
+    private String carMarked=null;
     private boolean carPlaying=false;
     private final ExecutorService logoWorker=Executors.newSingleThreadExecutor();
     private final Map<String,Bitmap> logoMemory=new HashMap<>();
@@ -51,8 +60,8 @@ public class MainActivity extends Activity {
     private final Map<String,List<ImageView>> logoTargets=new HashMap<>();
     private final List<Future<?>> logoJobs=new ArrayList<>();
     private int logoGeneration=0;
-    private static final int VERSION_CODE=5;
-    private static final String VERSION_NAME="1.3.0";
+    private static final int VERSION_CODE=6;
+    private static final String VERSION_NAME="1.4.0";
     private static final String DOWNLOAD_URL="https://github.com/lupperma-pixel/radio-plus/releases/latest/download/RadioPlus.apk";
     private static final int TRASH=-2,NO_DROP=-1;
     private int dragFrom=-1,dropTo=NO_DROP,homeScroll=0;
@@ -64,8 +73,20 @@ public class MainActivity extends Activity {
     private int dp(float d){return Math.round(d*getResources().getDisplayMetrics().density);}
     @Override public void onCreate(Bundle b){
         super.onCreate(b);audio=(AudioManager)getSystemService(AUDIO_SERVICE);setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        prefs=getSharedPreferences("radio_plus",MODE_PRIVATE);loadSlots();loadCarFavorites();colors();showHome();
+        prefs=getSharedPreferences("radio_plus",MODE_PRIVATE);spotifyMedia=new SpotifyMedia(this,ui);
+        loadSlots();loadCarFavorites();colors();
+        if(b!=null){
+            String restored=b.getString("active_playlist");
+            if(playlistNames.containsKey(restored)){activePlaylist=restored;spotifyMessage="Spotify · Playlist ausgewählt";}
+            if(b.getBoolean("car_mode")){
+                carMode=true;carBright=b.getBoolean("car_bright");showCarMode();
+            }else showHome();
+        }else showHome();
         if(System.currentTimeMillis()-prefs.getLong("update_checked",0)>86400000L)checkUpdate(false);
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        out.putBoolean("car_mode",carMode);out.putBoolean("car_bright",carBright);out.putString("active_playlist",activePlaylist);
     }
     private void colors(){
         String appearance=prefs.getString("appearance","system");
@@ -87,18 +108,34 @@ public class MainActivity extends Activity {
         if(selected>=slots.size()||selected<0||slots.get(selected)==null){selected=-1;for(int i=0;i<slots.size();i++)if(slots.get(i)!=null){selected=i;break;}}
     }
     private void loadCarFavorites(){
-        carFavorites.clear();
+        carFavorites.clear();playlistNames.clear();
         if(!prefs.contains(CAR_PREF)){
             carFavorites.addAll(CarFavorites.initial(slots));
             if(!carFavorites.isEmpty())saveCarFavorites();
             return;
         }
-        try{JSONArray a=new JSONArray(prefs.getString(CAR_PREF,"[]"));for(int i=0;i<a.length();i++)CarFavorites.add(carFavorites,a.getString(i));}
-        catch(JSONException ignored){}
-        CarFavorites.reconcile(carFavorites,slots);
+        try{
+            JSONArray a=new JSONArray(prefs.getString(CAR_PREF,"[]"));
+            for(int i=0;i<a.length();i++){
+                Object value=a.opt(i);
+                if(value instanceof String){String id=(String)value;if(!SpotifyPlaylist.isKey(id))CarFavorites.add(carFavorites,id);}
+                else if(value instanceof JSONObject){
+                    JSONObject entry=(JSONObject)value;
+                    if(!"spotify".equals(entry.optString("type")))continue;
+                    String key=entry.optString("key"),name=SpotifyPlaylist.name(entry.optString("name"));
+                    if(SpotifyPlaylist.isKey(key)&&!name.isEmpty()&&CarFavorites.add(carFavorites,key))playlistNames.put(key,name);
+                }
+            }
+        }catch(JSONException ignored){}
+        CarFavorites.reconcile(carFavorites,slots,playlistNames.keySet());
     }
     private void saveCarFavorites(){
-        JSONArray a=new JSONArray();for(String id:carFavorites)a.put(id);
+        JSONArray a=new JSONArray();
+        for(String id:carFavorites){
+            if(playlistNames.containsKey(id)){
+                JSONObject entry=new JSONObject();try{entry.put("type","spotify").put("key",id).put("name",playlistNames.get(id));a.put(entry);}catch(JSONException ignored){}
+            }else if(!SpotifyPlaylist.isKey(id))a.put(id);
+        }
         prefs.edit().putString(CAR_PREF,a.toString()).apply();
     }
     private void saveSlots(){
@@ -106,7 +143,7 @@ public class MainActivity extends Activity {
         if(!prefs.contains(CAR_PREF)){
             carFavorites.clear();carFavorites.addAll(CarFavorites.initial(slots));
         }else{
-            CarFavorites.reconcile(carFavorites,slots);saveCarFavorites();
+            CarFavorites.reconcile(carFavorites,slots,playlistNames.keySet());saveCarFavorites();
         }
         JSONArray a=new JSONArray();for(Station s:slots)a.put(s==null?JSONObject.NULL:s.json());
         prefs.edit().putString("slots",a.toString()).putInt("selected",selected).apply();
@@ -193,6 +230,7 @@ public class MainActivity extends Activity {
     }
     private int freeSlot(){for(int i=0;i<slots.size();i++)if(slots.get(i)==null)return i;return slots.size();}
     private void startRadio(Station s){
+        if(activePlaylist!=null){cancelSpotifyRequest();spotifyMedia.pause();activePlaylist=null;spotifyObserved=false;spotifyMessage="";}
         Intent i=new Intent(this,RadioService.class).setAction(RadioService.PLAY).putExtra("station",s.json().toString());
         try{startForegroundService(i);}catch(Exception e){Toast.makeText(this,"Wiedergabe konnte nicht gestartet werden.",Toast.LENGTH_LONG).show();}
     }
@@ -220,10 +258,12 @@ public class MainActivity extends Activity {
     private final Runnable tick=new Runnable(){public void run(){syncPlayer();if(foreground)ui.postDelayed(this,carMode?1000:450);}};
     @Override protected void onResume(){
         super.onResume();foreground=true;if(carMode)applyCarWindow();
+        if(mediaSettingsPending){mediaSettingsPending=false;if(carConfigOpen)showCarConfig();}
         ui.removeCallbacks(tick);ui.post(tick);
     }
     @Override protected void onPause(){
         foreground=false;ui.removeCallbacks(tick);
+        if(spotifyPending){cancelSpotifyRequest();spotifyMessage="Spotify · Start nicht bestätigt";}
         if(carMode)restoreCarWindow();super.onPause();
     }
     private void applyCarWindow(){
@@ -239,7 +279,7 @@ public class MainActivity extends Activity {
         WindowManager.LayoutParams a=getWindow().getAttributes();a.screenBrightness=WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;getWindow().setAttributes(a);
     }
     private void leaveCarMode(){
-        carMode=false;restoreCarWindow();colors();
+        carMode=false;if(spotifyPending)cancelSpotifyRequest();restoreCarWindow();colors();
         carTiles.clear();carNames.clear();logoTargets.clear();logoAttempted.clear();logoMemory.clear();logoGeneration++;
         for(Future<?> job:logoJobs)job.cancel(true);logoJobs.clear();
     }
@@ -251,7 +291,7 @@ public class MainActivity extends Activity {
         if(!carMode&&!prefs.contains(CAR_PREF)&&!carFavorites.isEmpty())saveCarFavorites();
         carMode=true;carConfigOpen=false;settingsOpen=false;searching=false;searchGeneration++;
         if(request!=null)request.cancel(true);if(debounce!=null)ui.removeCallbacks(debounce);
-        carTiles.clear();carNames.clear();logoTargets.clear();carMarked=-2;carPlaying=false;
+        carTiles.clear();carNames.clear();logoTargets.clear();carMarked=null;carPlaying=false;
         base();root.setBackgroundColor(CAR_BG);applyCarWindow();
         boolean landscape=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
         int headerHeight=landscape?46:52,controlHeight=landscape?68:90,playSize=landscape?54:68,spacing=landscape?8:12;
@@ -267,14 +307,17 @@ public class MainActivity extends Activity {
         carNow=text("",landscape?21:25,CAR_FG,true);carNow.setMaxLines(2);carNow.setEllipsize(TextUtils.TruncateAt.END);info.addView(carNow,lp(-1,-2));
         carStatus=text("",14,CAR_MUTED,false);carStatus.setMaxLines(2);carStatus.setEllipsize(TextUtils.TruncateAt.END);info.addView(carStatus,lp(-1,-2));
         control.addView(info,new LinearLayout.LayoutParams(0,-1,1));
-        carPlay=symbol("play",CAR_FG,playSize,"Wiedergabe starten",v->{if(selectedStation()!=null){toggle();syncCar();}});carPlay.setBackground(shape(0xff333333,0,12));control.addView(carPlay,lp(playSize,playSize));
+        carOpenPlaylist=symbol("external",SPOTIFY_GREEN,44,"Playlist in Spotify öffnen",v->{if(activePlaylist!=null)openSpotifyLink(activePlaylist,false);});
+        carOpenPlaylist.setBackground(shape(0xff202020,0,10));carOpenPlaylist.setVisibility(View.GONE);
+        LinearLayout.LayoutParams openSize=lp(44,playSize);openSize.rightMargin=dp(6);control.addView(carOpenPlaylist,openSize);
+        carPlay=symbol("play",CAR_FG,playSize,"Wiedergabe starten",v->carControl());carPlay.setBackground(shape(0xff333333,0,12));control.addView(carPlay,lp(playSize,playSize));
         page.addView(control,lp(-1,controlHeight));gap(page,spacing);
         LinearLayout grid=column();page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
-        ArrayList<Integer> saved=new ArrayList<>();
-        for(String id:carFavorites){int index=CarFavorites.indexOf(slots,id);if(index>=0)saved.add(index);}
+        ArrayList<String> saved=new ArrayList<>();
+        for(String id:carFavorites)if(playlistNames.containsKey(id)||CarFavorites.indexOf(slots,id)>=0)saved.add(id);
         int columns=CarFavorites.columns(saved.size(),landscape);
         if(saved.isEmpty()){
-            TextView empty=text("Keine Sender im Automodus.\n\nWähle deine Favoriten in den Einstellungen unter Automodus konfigurieren.",19,CAR_MUTED,false);empty.setGravity(Gravity.CENTER);
+            TextView empty=text("Keine Kacheln im Automodus.\n\nWähle Radiosender oder Playlists in den Einstellungen unter Automodus konfigurieren.",19,CAR_MUTED,false);empty.setGravity(Gravity.CENTER);
             grid.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
         }
         for(int i=0;i<saved.size();i+=columns){
@@ -282,37 +325,159 @@ public class MainActivity extends Activity {
             int rowCount=Math.min(columns,saved.size()-i);
             for(int j=0;j<rowCount;j++){
                 LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-1,1);if(j>0)size.leftMargin=dp(10);
-                final int index=saved.get(i+j);Station station=slots.get(index);
+                final String key=saved.get(i+j);final boolean spotify=playlistNames.containsKey(key);
+                final int index=CarFavorites.indexOf(slots,key);
+                Station station=spotify?null:slots.get(index);
+                String title=spotify?playlistNames.get(key):station.name;
                 LinearLayout tileView=column();tileView.setGravity(Gravity.CENTER);tileView.setPadding(dp(8),dp(landscape?5:9),dp(8),dp(landscape?5:9));tileView.setBackground(shape(CAR_TILE,0,12));
-                ImageView icon=new ImageView(this);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setVisibility(View.GONE);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                LinearLayout.LayoutParams iconSize=new LinearLayout.LayoutParams(-1,0,0.55f);
-                tileView.addView(icon,iconSize);
-                TextView name=text(station.name,22,CAR_FG,true);name.setGravity(Gravity.CENTER);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);name.setAutoSizeTextTypeUniformWithConfiguration(12,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+                if(spotify){
+                    Symbol music=symbol("music",SPOTIFY_GREEN,60,"",null);
+                    tileView.addView(music,new LinearLayout.LayoutParams(-1,0,.50f));
+                }
+                ImageView icon=null;
+                if(!spotify){
+                    icon=new ImageView(this);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setVisibility(View.GONE);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    tileView.addView(icon,new LinearLayout.LayoutParams(-1,0,0.55f));
+                }
+                TextView name=text(title,22,CAR_FG,true);name.setGravity(Gravity.CENTER);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);name.setAutoSizeTextTypeUniformWithConfiguration(12,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
                 tileView.addView(name,new LinearLayout.LayoutParams(-1,0,0.45f));
-                tileView.setContentDescription(station.name);tileView.setFocusable(true);tileView.setOnClickListener(v->{selected=index;saveSlots();startRadio(station);syncCar();});
-                carTiles.put(index,tileView);carNames.put(index,name);r.addView(tileView,size);loadCarLogo(station,icon);
+                if(spotify){
+                    TextView source=text("Spotify",12,SPOTIFY_GREEN,false);source.setGravity(Gravity.CENTER);source.setMaxLines(1);tileView.addView(source,lp(-1,landscape?15:19));
+                }
+                tileView.setContentDescription(title+(spotify?", Spotify-Playlist":""));tileView.setFocusable(true);
+                if(spotify)tileView.setOnClickListener(v->selectPlaylist(key));
+                else tileView.setOnClickListener(v->{selected=index;saveSlots();startRadio(station);syncCar();});
+                carTiles.put(key,tileView);carNames.put(key,name);r.addView(tileView,size);if(icon!=null)loadCarLogo(station,icon);
             }
             LinearLayout.LayoutParams rowSize=new LinearLayout.LayoutParams(-1,0,1);if(i+columns<saved.size())rowSize.bottomMargin=dp(landscape?8:10);
             grid.addView(r,rowSize);
         }
         syncCar();
     }
+    private void cancelSpotifyRequest(){
+        spotifyGeneration++;spotifyPending=false;if(spotifyMedia!=null)spotifyMedia.cancelBrowser();
+    }
+    private void selectPlaylist(String key){
+        if(!playlistNames.containsKey(key))return;
+        cancelSpotifyRequest();
+        // Keep our radio from competing for audio focus; do not touch Spotify audio itself.
+        RadioService r=RadioService.current;
+        if(r!=null)r.pause();
+        stopService(new Intent(this,RadioService.class));
+        activePlaylist=key;spotifyObserved=false;spotifyPending=true;spotifyMessage="Spotify · wird gestartet …";
+        syncCar();
+        final int request=spotifyGeneration;
+        spotifyMedia.find(controller->{
+            if(request!=spotifyGeneration||!carMode||!foreground||!key.equals(activePlaylist))return;
+            PlaybackState old=SpotifyMedia.state(controller);
+            String oldId=SpotifyMedia.mediaId(controller);
+            if(!SpotifyMedia.request(controller,key)){openSpotifyLink(key,true);return;}
+            long started=SystemClock.elapsedRealtime();
+            checkSpotifyResponse(key,request,controller,old,oldId,started);
+        });
+    }
+    private void checkSpotifyResponse(String key,int request,MediaController controller,PlaybackState old,String oldId,long started){
+        ui.postDelayed(()->{
+            if(request!=spotifyGeneration||!carMode||!foreground||!key.equals(activePlaylist))return;
+            PlaybackState state=SpotifyMedia.state(controller);
+            String id=SpotifyMedia.mediaId(controller);
+            boolean changed=state!=null&&(
+                !SpotifyMedia.playing(old)||(!id.isEmpty()&&!id.equals(oldId))||
+                (old!=null&&old.getPosition()>3500&&state.getPosition()>=0&&state.getPosition()<1500&&state.getLastPositionUpdateTime()>old.getLastPositionUpdateTime()));
+            if(SpotifyMedia.playing(state)&&changed){
+                // The session reacted, but Android exposes no guaranteed Spotify playlist/index confirmation.
+                spotifyPending=false;spotifyObserved=true;spotifyMessage="Spotify · Wiedergabe";syncCar();return;
+            }
+            if(SystemClock.elapsedRealtime()-started>=3200){openSpotifyLink(key,true);return;}
+            checkSpotifyResponse(key,request,controller,old,oldId,started);
+        },650);
+    }
+    private ActivityManager.AppTask ownAppTask(){
+        try{
+            ActivityManager manager=getSystemService(ActivityManager.class);
+            if(manager!=null)for(ActivityManager.AppTask task:manager.getAppTasks()){
+                ActivityManager.RecentTaskInfo info=task.getTaskInfo();
+                if(info!=null&&(Build.VERSION.SDK_INT>=29?info.taskId:info.id)==getTaskId())return task;
+            }
+        }catch(Exception ignored){}
+        return null;
+    }
+    private void openSpotifyLink(String key,boolean requestAutoplay){
+        if(!playlistNames.containsKey(key)||!carMode||!foreground)return;
+        cancelSpotifyRequest();activePlaylist=key;spotifyObserved=false;spotifyMessage="Spotify · ggf. dort starten";
+        // An ordinary content link in the installed app. The :play form is an
+        // experimental public deep-link hint, not an API or a guaranteed command.
+        Intent open=new Intent(Intent.ACTION_VIEW,Uri.parse(requestAutoplay?key+":play":SpotifyPlaylist.web(key)))
+            .setPackage(SpotifyPlaylist.PACKAGE).putExtra(Intent.EXTRA_REFERRER,Uri.parse("android-app://"+getPackageName()));
+        // Android documents moving one's own task to the front immediately after
+        // a user-initiated external launch. Only do this once, in the same foreground
+        // interaction, and only for our own task. Never force a later background launch.
+        ActivityManager.AppTask returnTask=requestAutoplay&&prefs.getBoolean("spotify_auto_return",true)?ownAppTask():null;
+        if(returnTask!=null)open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try{
+            startActivity(open);
+            if(returnTask!=null){
+                spotifyMessage="Spotify · Start angefragt";
+                try{returnTask.moveToFront();}catch(Exception ignored){spotifyMessage="Spotify · ggf. dort starten";}
+            }
+        }catch(Exception first){
+            // A plain link is the safe fallback if the experimental form is not handled.
+            try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(SpotifyPlaylist.web(key))).setPackage(SpotifyPlaylist.PACKAGE));}
+            catch(Exception e){spotifyMessage="Spotify · App nicht verfügbar";}
+        }
+        syncCar();
+    }
+    private void carControl(){
+        if(activePlaylist!=null){
+            if(spotifyPending)return;
+            PlaybackState state=SpotifyMedia.state(spotifyMedia.current());
+            if(spotifyObserved&&spotifyMedia.canToggle(state)&&spotifyMedia.toggle()){syncCar();return;}
+            openSpotifyLink(activePlaylist,false);return;
+        }
+        if(selectedStation()!=null){toggle();syncCar();}
+    }
     private void syncCar(){
         if(carNow==null)return;
-        Station s=selectedStation();RadioService r=RadioService.current;boolean matching=r!=null&&s!=null&&s.same(r.station);
-        boolean playing=matching&&r.wantsPlay;
-        setChanged(carNow,s==null?"Kein Sender":s.name);
-        String msg=s==null?"Favoriten in Radio+ speichern":matching&&!r.error.isEmpty()?r.error:playing?(r.ready?"Live":"Verbindung wird aufgebaut …"):"Angehalten";
-        setChanged(carStatus,msg);
-        String kind=playing?"pause":"play";
-        if(!kind.equals(carPlay.kind)){carPlay.kind=kind;carPlay.setContentDescription(playing?"Wiedergabe anhalten":"Wiedergabe starten");carPlay.invalidate();}
-        carPlay.setEnabled(s!=null);
-        if(carMarked!=selected||carPlaying!=playing){
-            for(Map.Entry<Integer,LinearLayout> e:carTiles.entrySet()){
-                boolean active=e.getKey()==selected;
-                e.getValue().setBackground(shape(active?0xff292018:CAR_TILE,active?accent:0,12));
-                e.getValue().setSelected(active);carNames.get(e.getKey()).setTextColor(active?0xffffa46b:CAR_FG);
-            }carMarked=selected;carPlaying=playing;
+        Station s=selectedStation();RadioService r=RadioService.current;
+        boolean matching=r!=null&&s!=null&&s.same(r.station);
+        if(activePlaylist!=null&&!playlistNames.containsKey(activePlaylist)){cancelSpotifyRequest();activePlaylist=null;}
+        if(activePlaylist!=null&&matching&&r.wantsPlay&&!spotifyPending){
+            // A radio media command from System UI can also change the audio source.
+            activePlaylist=null;spotifyObserved=false;
+        }
+        boolean external=activePlaylist!=null,playing;
+        String marked,kind,desc;
+        if(external){
+            PlaybackState state=SpotifyMedia.state(spotifyMedia.current());
+            playing=SpotifyMedia.playing(state);
+            if(!spotifyPending&&playing)spotifyObserved=true;
+            setChanged(carNow,playlistNames.get(activePlaylist));
+            setChanged(carStatus,spotifyPending?spotifyMessage:(playing?"Spotify · Wiedergabe aktiv":spotifyObserved&&state!=null?"Spotify · Angehalten":spotifyMessage));
+            boolean controls=spotifyObserved&&spotifyMedia.canToggle(state);
+            kind=controls?(playing?"pause":"play"):"external";
+            desc=controls?(playing?"Spotify pausieren":"Spotify fortsetzen"):"Playlist in Spotify öffnen";
+            carPlay.setEnabled(!spotifyPending);
+            carOpenPlaylist.setVisibility(controls&&!spotifyPending?View.VISIBLE:View.GONE);
+            marked=activePlaylist;
+        }else{
+            playing=matching&&r.wantsPlay;
+            setChanged(carNow,s==null?"Kein Sender":s.name);
+            String msg=s==null?"Kachel auswählen":matching&&!r.error.isEmpty()?r.error:playing?(r.ready?"Live":"Verbindung wird aufgebaut …"):"Angehalten";
+            setChanged(carStatus,msg);
+            kind=playing?"pause":"play";desc=playing?"Wiedergabe anhalten":"Wiedergabe starten";
+            carPlay.setEnabled(s!=null);carOpenPlaylist.setVisibility(View.GONE);
+            marked=s==null?null:s.id;
+        }
+        int color=external?SPOTIFY_GREEN:CAR_FG;
+        if(!kind.equals(carPlay.kind)||carPlay.color!=color){carPlay.kind=kind;carPlay.color=color;carPlay.invalidate();}
+        if(!desc.equals(carPlay.getContentDescription()))carPlay.setContentDescription(desc);
+        if(!Objects.equals(carMarked,marked)||carPlaying!=playing){
+            for(Map.Entry<String,LinearLayout> e:carTiles.entrySet()){
+                boolean active=e.getKey().equals(marked),spotify=playlistNames.containsKey(e.getKey());
+                int selectedColor=spotify?SPOTIFY_GREEN:accent;
+                e.getValue().setBackground(shape(active?(spotify?0xff15291d:0xff292018):CAR_TILE,active?selectedColor:0,12));
+                e.getValue().setSelected(active);carNames.get(e.getKey()).setTextColor(active?(spotify?SPOTIFY_GREEN:0xffffa46b):CAR_FG);
+            }carMarked=marked;carPlaying=playing;
         }
     }
     private void setChanged(TextView t,String value){if(!value.contentEquals(t.getText()))t.setText(value);}
@@ -390,21 +555,25 @@ public class MainActivity extends Activity {
         LinearLayout head=row();head.addView(symbol("back",fg,44,"Zurück",v->showSettings()),lp(44,48));
         TextView heading=text("Automodus konfigurieren",23,fg,true);heading.setMaxLines(2);head.addView(heading,new LinearLayout.LayoutParams(0,dp(62),1));page.addView(head,lp(-1,62));
         TextView count=text(carFavorites.size()+" von "+CarFavorites.LIMIT+" Kacheln belegt",14,muted,false);page.addView(count,lp(-1,32));
-        TextView help=text("Reihenfolge durch Halten und Ziehen ändern. Nur hier konfigurierte Sender werden im Automodus angezeigt.",13,muted,false);page.addView(help,lp(-1,-2));gap(page,14);
+        TextView help=text("Radiosender und Spotify-Playlists frei kombinieren. Halten und Ziehen ändert die Reihenfolge.",13,muted,false);page.addView(help,lp(-1,-2));gap(page,14);
         ScrollView list=new ScrollView(this);page.addView(list,new LinearLayout.LayoutParams(-1,0,1));LinearLayout body=column();list.addView(body,new ScrollView.LayoutParams(-1,-2));
         if(carFavorites.isEmpty()){TextView empty=text("Noch keine Kachel ausgewählt.",16,muted,false);body.addView(empty,lp(-1,64));}
         final int[] drag={-1,-1};
         for(int i=0;i<carFavorites.size();i++){
-            final int index=i;int stationIndex=CarFavorites.indexOf(slots,carFavorites.get(i));if(stationIndex<0)continue;
-            Station station=slots.get(stationIndex);
+            final int index=i;final String key=carFavorites.get(i);boolean spotify=playlistNames.containsKey(key);int stationIndex=CarFavorites.indexOf(slots,key);if(!spotify&&stationIndex<0)continue;
+            String name=spotify?playlistNames.get(key):slots.get(stationIndex).name;
             LinearLayout item=row();item.setPadding(dp(4),dp(4),dp(4),dp(4));item.setBackground(shape(tile,line,6));
             Symbol handle=symbol("grip",muted,34,"Kachel halten und verschieben",null);item.addView(handle,lp(36,52));
-            TextView title=text(station.name,16,fg,true);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);item.addView(title,new LinearLayout.LayoutParams(0,dp(58),1));
+            LinearLayout copy=column();copy.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title=text(name,16,fg,true);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);copy.addView(title,lp(-1,-2));
+            TextView type=text(spotify?"Spotify-Playlist":"Radiosender",12,spotify?(night?SPOTIFY_GREEN:0xff14783d):muted,false);copy.addView(type,lp(-1,-2));
+            item.addView(copy,new LinearLayout.LayoutParams(0,dp(58),1));
+            if(spotify){copy.setOnClickListener(v->editPlaylist(index));title.setOnClickListener(v->editPlaylist(index));}
             if(index>0)item.addView(symbol("up",muted,36,"Nach oben verschieben",v->{CarFavorites.move(carFavorites,index,index-1);saveCarFavorites();showCarConfig();}),lp(36,48));
             if(index<carFavorites.size()-1)item.addView(symbol("down",muted,36,"Nach unten verschieben",v->{CarFavorites.move(carFavorites,index,index+1);saveCarFavorites();showCarConfig();}),lp(36,48));
-            item.addView(symbol("close",deleteColor,38,"Aus Automodus entfernen",v->{carFavorites.remove(index);saveCarFavorites();showCarConfig();}),lp(40,48));
+            item.addView(symbol("close",deleteColor,38,"Aus Automodus entfernen",v->{String removed=carFavorites.remove(index);playlistNames.remove(removed);if(removed.equals(activePlaylist)){cancelSpotifyRequest();activePlaylist=null;}saveCarFavorites();showCarConfig();}),lp(40,48));
             View.OnLongClickListener begin=v->{drag[0]=index;drag[1]=-1;boolean ok=item.startDragAndDrop(ClipData.newPlainText("Automodus",""),new View.DragShadowBuilder(item),drag,0);if(ok)item.setAlpha(.45f);else drag[0]=-1;return ok;};
-            item.setOnLongClickListener(begin);handle.setOnLongClickListener(begin);title.setOnLongClickListener(begin);
+            item.setOnLongClickListener(begin);handle.setOnLongClickListener(begin);title.setOnLongClickListener(begin);copy.setOnLongClickListener(begin);
             item.setOnDragListener((v,e)->{
                 if(e.getLocalState()!=drag)return false;
                 switch(e.getAction()){
@@ -421,9 +590,56 @@ public class MainActivity extends Activity {
             body.addView(item,lp(-1,66));gap(body,8);
         }
         boolean canAdd=carFavorites.size()<CarFavorites.LIMIT;
-        TextView add=option(canAdd?"+  Radiosender hinzufügen":"Alle 8 Kacheln belegt",false,v->{if(canAdd)chooseCarStation();});add.setEnabled(canAdd);if(!canAdd)add.setAlpha(.6f);
+        TextView add=option(canAdd?"+  Kachel hinzufügen":"Alle 8 Kacheln belegt",false,v->{if(canAdd)chooseCarSource();});add.setEnabled(canAdd);if(!canAdd)add.setAlpha(.6f);
         page.addView(add,lp(-1,52));gap(page,8);
+        if(!playlistNames.isEmpty()){
+            TextView access=option(spotifyMedia.granted()?"Android-Mediensteuerung · aktiv":"Android-Mediensteuerung · optional",false,v->showMediaAccess());
+            page.addView(access,lp(-1,44));gap(page,8);
+            boolean autoReturn=prefs.getBoolean("spotify_auto_return",true);
+            TextView returning=option("Automatische Rückkehr (Test) · "+(autoReturn?"An":"Aus"),false,v->{
+                prefs.edit().putBoolean("spotify_auto_return",!autoReturn).apply();showCarConfig();
+            });
+            page.addView(returning,lp(-1,44));gap(page,8);
+        }
         TextView preview=option("Automodus öffnen",true,v->showCarMode());page.addView(preview,lp(-1,52));
+    }
+    private void chooseCarSource(){
+        if(carFavorites.size()>=CarFavorites.LIMIT)return;
+        dialogBuilder().setTitle("Kachel hinzufügen").setItems(new String[]{"Radiosender","Spotify-Playlist"},(d,which)->{
+            if(which==0)chooseCarStation();else editPlaylist(-1);
+        }).setNegativeButton("Abbrechen",null).show();
+    }
+    private void editPlaylist(int index){
+        String previous=index>=0&&index<carFavorites.size()?carFavorites.get(index):null;
+        if(previous==null&&carFavorites.size()>=CarFavorites.LIMIT)return;
+        LinearLayout form=column();form.setPadding(dp(20),dp(6),dp(20),dp(6));
+        TextView help=text("In Spotify: Playlist → Teilen → Link kopieren. Der Link wird nur auf diesem Gerät gespeichert.",14,muted,false);form.addView(help,lp(-1,-2));gap(form,12);
+        EditText name=new EditText(this);name.setSingleLine(true);name.setTextColor(fg);name.setHintTextColor(muted);name.setHint("Name der Kachel");name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
+        name.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        if(previous!=null)name.setText(playlistNames.get(previous));form.addView(name,lp(-1,52));
+        EditText link=new EditText(this);link.setSingleLine(true);link.setTextColor(fg);link.setHintTextColor(muted);link.setHint("Spotify-Playlist-Link");link.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        if(previous!=null&&SpotifyPlaylist.isKey(previous))link.setText(SpotifyPlaylist.web(previous));form.addView(link,lp(-1,52));gap(form,10);
+        TextView note=text("Hintergrundstart und automatische Rückkehr sind Testfunktionen. Falls nötig, die Playlist in Spotify starten und mit Zurück zum Automodus wechseln.",12,muted,false);form.addView(note,lp(-1,-2));
+        ScrollView editorScroll=new ScrollView(this);editorScroll.addView(form,new ScrollView.LayoutParams(-1,-2));
+        AlertDialog dialog=dialogBuilder().setTitle(previous==null?"Spotify-Playlist hinzufügen":"Playlist bearbeiten").setView(editorScroll).setPositiveButton("Speichern",null).setNegativeButton("Abbrechen",null).create();
+        dialog.show();dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String key=SpotifyPlaylist.parse(link.getText().toString()),label=SpotifyPlaylist.name(name.getText().toString());
+            if(label.isEmpty()){name.setError("Bitte einen Namen eingeben");return;}
+            if(key==null){link.setError("Vollständigen open.spotify.com/playlist/…-Link einfügen");return;}
+            if(carFavorites.contains(key)&&!key.equals(previous)){link.setError("Playlist bereits belegt");return;}
+            if(previous==null){if(!CarFavorites.add(carFavorites,key))return;}
+            else{carFavorites.set(index,key);playlistNames.remove(previous);if(previous.equals(activePlaylist)){cancelSpotifyRequest();activePlaylist=null;}}
+            playlistNames.put(key,label);saveCarFavorites();dialog.dismiss();showCarConfig();
+        });
+    }
+    private void showMediaAccess(){
+        dialogBuilder().setTitle("Android-Mediensteuerung").setMessage(
+            "Optional: Für Hintergrundstart und Play/Pause kann Radio+ die reguläre Android-Mediensitzung von Spotify verwenden. Android verlangt dafür Benachrichtigungszugriff. Radio+ liest, speichert und überträgt keine Benachrichtigungen. Spotify muss die Medienbefehle selbst unterstützen. Ohne Freigabe bleiben die Playlist-Links nutzbar. Du kannst den Zugriff jederzeit in Android widerrufen.")
+            .setPositiveButton("Android-Einstellungen",(d,w)->{
+                try{mediaSettingsPending=true;startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));}
+                catch(Exception e){mediaSettingsPending=false;Toast.makeText(this,"Einstellung nicht verfügbar",Toast.LENGTH_SHORT).show();}
+            }).setNegativeButton("Schließen",null).show();
     }
     private void chooseCarStation(){
         if(carFavorites.size()>=CarFavorites.LIMIT)return;
@@ -653,6 +869,8 @@ public class MainActivity extends Activity {
                 case "back":canvas.drawLine(-9,0,9,0,p);canvas.drawLine(-9,0,-2,-7,p);canvas.drawLine(-9,0,-2,7,p);break;
                 case "close":canvas.drawLine(-7,-7,7,7,p);canvas.drawLine(-7,7,7,-7,p);break;
                 case "chevron":canvas.drawLine(-3,-6,3,0,p);canvas.drawLine(3,0,-3,6,p);break;
+                case "external":
+                    canvas.drawRoundRect(-10,-5,5,10,2,2,p);canvas.drawLine(-1,1,10,-10,p);canvas.drawLine(1,-10,10,-10,p);canvas.drawLine(10,-10,10,-1,p);break;
                 case "grip":p.setStyle(Paint.Style.FILL);for(int k=-1;k<=1;k++){canvas.drawCircle(-3,k*6,1.4f,p);canvas.drawCircle(3,k*6,1.4f,p);}break;
                 case "up":canvas.drawLine(-6,3,0,-3,p);canvas.drawLine(0,-3,6,3,p);break;
                 case "down":canvas.drawLine(-6,-3,0,3,p);canvas.drawLine(0,3,6,-3,p);break;
@@ -662,5 +880,5 @@ public class MainActivity extends Activity {
             }canvas.restore();
         }
     }
-    @Override protected void onDestroy(){ui.removeCallbacksAndMessages(null);worker.shutdownNow();logoWorker.shutdownNow();restoreCarWindow();super.onDestroy();}
+    @Override protected void onDestroy(){ui.removeCallbacksAndMessages(null);worker.shutdownNow();logoWorker.shutdownNow();if(spotifyMedia!=null)spotifyMedia.close();restoreCarWindow();super.onDestroy();}
 }
