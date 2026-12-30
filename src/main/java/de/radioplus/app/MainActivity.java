@@ -29,7 +29,9 @@ public class MainActivity extends Activity {
     private final Map<String,String> playlistNames=new HashMap<>();
     private static final int SPOTIFY_GREEN=0xff1ed760;
     private String activePlaylist=null,spotifyMessage="";
-    private Runnable spotifyPlayRequest;
+    private Runnable spotifyPlayRequest,spotifyReturnRequest;
+    private static final String SPOTIFY_AUTO_RETURN="spotify_auto_return_v2";
+    private static final long SPOTIFY_PLAY_DELAY_MS=1200L,SPOTIFY_RETURN_DELAY_MS=2200L;
     private static final String CAR_PREF="car_favorites_v1";
     private boolean carConfigOpen=false;
     private int selected=-1,searchSlot=-1,searchGeneration=0,offset=0;
@@ -55,8 +57,8 @@ public class MainActivity extends Activity {
     private final Map<String,List<ImageView>> logoTargets=new HashMap<>();
     private final List<Future<?>> logoJobs=new ArrayList<>();
     private int logoGeneration=0;
-    private static final int VERSION_CODE=9;
-    private static final String VERSION_NAME="1.4.3";
+    private static final int VERSION_CODE=10;
+    private static final String VERSION_NAME="1.4.4";
     private static final String DOWNLOAD_URL="https://github.com/lupperma-pixel/radio-plus/releases/latest/download/RadioPlus.apk";
     private static final int TRASH=-2,NO_DROP=-1;
     private int dragFrom=-1,dropTo=NO_DROP,homeScroll=0;
@@ -225,7 +227,7 @@ public class MainActivity extends Activity {
     }
     private int freeSlot(){for(int i=0;i<slots.size();i++)if(slots.get(i)==null)return i;return slots.size();}
     private void startRadio(Station s){
-        cancelSpotifyPlayRequest();
+        cancelSpotifyRequests();
         if(activePlaylist!=null){activePlaylist=null;spotifyMessage="";}
         Intent i=new Intent(this,RadioService.class).setAction(RadioService.PLAY).putExtra("station",s.json().toString());
         try{startForegroundService(i);}catch(Exception e){Toast.makeText(this,"Wiedergabe konnte nicht gestartet werden.",Toast.LENGTH_LONG).show();}
@@ -253,7 +255,7 @@ public class MainActivity extends Activity {
     }
     private final Runnable tick=new Runnable(){public void run(){syncPlayer();if(foreground)ui.postDelayed(this,carMode?1000:450);}};
     @Override protected void onResume(){
-        super.onResume();foreground=true;if(carMode)applyCarWindow();
+        super.onResume();foreground=true;cancelSpotifyRequests();if(carMode)applyCarWindow();
         ui.removeCallbacks(tick);ui.post(tick);
     }
     @Override protected void onPause(){
@@ -273,7 +275,7 @@ public class MainActivity extends Activity {
         WindowManager.LayoutParams a=getWindow().getAttributes();a.screenBrightness=WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;getWindow().setAttributes(a);
     }
     private void leaveCarMode(){
-        carMode=false;cancelSpotifyPlayRequest();restoreCarWindow();colors();
+        carMode=false;cancelSpotifyRequests();restoreCarWindow();colors();
         carTiles.clear();carNames.clear();logoTargets.clear();logoAttempted.clear();logoMemory.clear();logoGeneration++;
         for(Future<?> job:logoJobs)job.cancel(true);logoJobs.clear();
     }
@@ -345,33 +347,27 @@ public class MainActivity extends Activity {
         }
         syncCar();
     }
-    private void cancelSpotifyPlayRequest(){
+    private void cancelSpotifyRequests(){
         if(spotifyPlayRequest!=null){ui.removeCallbacks(spotifyPlayRequest);spotifyPlayRequest=null;}
+        if(spotifyReturnRequest!=null){ui.removeCallbacks(spotifyReturnRequest);spotifyReturnRequest=null;}
+    }
+    private boolean spotifyRequestCurrent(String key){
+        RadioService r=RadioService.current;
+        return carMode&&!foreground&&!isFinishing()&&!isDestroyed()&&key.equals(activePlaylist)
+            &&(r==null||!r.wantsPlay);
     }
     private void selectPlaylist(String key){openPlaylist(key,true);}
-    private void openPlaylist(String key,boolean experiment){
+    private void openPlaylist(String key,boolean requestPlay){
         if(!carMode||!foreground||!SpotifyPlaylist.isKey(key)||!playlistNames.containsKey(key))return;
-        cancelSpotifyPlayRequest();
+        cancelSpotifyRequests();
         RadioService r=RadioService.current;
         if(r!=null)r.pause();
         stopService(new Intent(this,RadioService.class));
         activePlaylist=key;spotifyMessage="Spotify · Playlist ausgewählt";
         try{
-            if(experiment){
-                // Resolve our own task anew for every user-initiated launch.
-                // Android recommends launching the target then immediately asking
-                // AppTask.moveToFront() to restore the caller's foreground focus.
-                ActivityManager.AppTask ownTask=null;
-                try{
-                    ActivityManager manager=(ActivityManager)getSystemService(ACTIVITY_SERVICE);
-                    int taskId=getTaskId();
-                    if(manager!=null)for(ActivityManager.AppTask task:manager.getAppTasks()){
-                        ActivityManager.RecentTaskInfo info=task.getTaskInfo();
-                        if(info!=null&&(Build.VERSION.SDK_INT>=29?info.taskId:info.id)==taskId){
-                            ownTask=task;break;
-                        }
-                    }
-                }catch(RuntimeException ignored){}
+            if(requestPlay){
+                // Restore the launch path from 1.4.2. Give the original Spotify
+                // activity time to handle the playlist before requesting a return.
                 try{
                     startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(key+":play"))
                         .setPackage(SpotifyPlaylist.PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -380,16 +376,11 @@ public class MainActivity extends Activity {
                         .setPackage(SpotifyPlaylist.PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 }
                 spotifyMessage="Spotify · Start angefragt";
-                // Make exactly one return request within the original click, not
-                // after the app has spent time in the background. Respect denial.
-                if(ownTask!=null)try{
-                    ownTask.moveToFront();
-                }catch(RuntimeException ignored){}
-                // Keep the existing targeted, one-shot play request independent
-                // of the return: onResume must not cancel it on successful return.
+                // Playback and optional return are separate operations. Never send
+                // global media keys; the public broadcast is addressed to Spotify.
                 spotifyPlayRequest=()->{
                     spotifyPlayRequest=null;
-                    if(!key.equals(activePlaylist)||!carMode||isFinishing()||isDestroyed())return;
+                    if(!spotifyRequestCurrent(key))return;
                     try{
                         long now=SystemClock.uptimeMillis();
                         for(int action:new int[]{KeyEvent.ACTION_DOWN,KeyEvent.ACTION_UP}){
@@ -398,16 +389,34 @@ public class MainActivity extends Activity {
                             sendBroadcast(playRequest);
                         }
                     }catch(RuntimeException ignored){}
-                    spotifyMessage="Spotify · Start nicht bestätigt";
-                    if(foreground)syncCar();
+                    spotifyMessage="Spotify · Start angefragt";
                 };
-                ui.postDelayed(spotifyPlayRequest,1200);
+                ui.postDelayed(spotifyPlayRequest,SPOTIFY_PLAY_DELAY_MS);
+                if(prefs.getBoolean(SPOTIFY_AUTO_RETURN,false)){
+                    final int ownTask=getTaskId();
+                    spotifyReturnRequest=()->{
+                        spotifyReturnRequest=null;
+                        if(!spotifyRequestCurrent(key))return;
+                        // Exactly one request, without extra permissions. Android
+                        // may refuse a background task change; respect that decision.
+                        try{
+                            ActivityManager manager=(ActivityManager)getSystemService(ACTIVITY_SERVICE);
+                            if(manager!=null)for(ActivityManager.AppTask task:manager.getAppTasks()){
+                                ActivityManager.RecentTaskInfo info=task.getTaskInfo();
+                                if(info!=null&&(Build.VERSION.SDK_INT>=29?info.taskId:info.id)==ownTask){
+                                    task.moveToFront();break;
+                                }
+                            }
+                        }catch(RuntimeException ignored){}
+                    };
+                    ui.postDelayed(spotifyReturnRequest,SPOTIFY_RETURN_DELAY_MS);
+                }
             }else{
                 startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(SpotifyPlaylist.web(key))).setPackage(SpotifyPlaylist.PACKAGE));
                 spotifyMessage="Spotify · Link geöffnet";
             }
         }catch(ActivityNotFoundException|SecurityException e){
-            cancelSpotifyPlayRequest();
+            cancelSpotifyRequests();
             spotifyMessage="Spotify · App nicht verfügbar";
             Toast.makeText(this,"Spotify konnte nicht geöffnet werden.",Toast.LENGTH_LONG).show();
         }
@@ -533,6 +542,12 @@ public class MainActivity extends Activity {
         TextView count=text(carFavorites.size()+" von "+CarFavorites.LIMIT+" Kacheln belegt",14,muted,false);page.addView(count,lp(-1,32));
         TextView help=text("Radiosender und Spotify-Playlists frei kombinieren. Halten und Ziehen ändert die Reihenfolge.",13,muted,false);page.addView(help,lp(-1,-2));gap(page,14);
         ScrollView list=new ScrollView(this);page.addView(list,new LinearLayout.LayoutParams(-1,0,1));LinearLayout body=column();list.addView(body,new ScrollView.LayoutParams(-1,-2));
+        if(!playlistNames.isEmpty()){
+            toggleSetting(body,"Automatische Spotify-Rückkehr (Test)",
+                "Spotify erhält zuerst Zeit für den Start. Aus: nach dem Start selbst zu Radio+ wechseln. Android kann die automatische Rückkehr ablehnen.",
+                SPOTIFY_AUTO_RETURN,null);
+            gap(body,10);
+        }
         if(carFavorites.isEmpty()){TextView empty=text("Noch keine Kachel ausgewählt.",16,muted,false);body.addView(empty,lp(-1,64));}
         final int[] drag={-1,-1};
         for(int i=0;i<carFavorites.size();i++){
@@ -586,7 +601,7 @@ public class MainActivity extends Activity {
         if(previous!=null)name.setText(playlistNames.get(previous));form.addView(name,lp(-1,52));
         EditText link=new EditText(this);link.setSingleLine(true);link.setTextColor(fg);link.setHintTextColor(muted);link.setHint("Spotify-Playlist-Link");link.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
         if(previous!=null&&SpotifyPlaylist.isKey(previous))link.setText(SpotifyPlaylist.web(previous));form.addView(link,lp(-1,52));gap(form,10);
-        TextView note=text("Test: Playlist startet möglicherweise automatisch und Radio+ versucht die unmittelbare Rückkehr. Bei Bedarf über die Pfeiltaste Spotify öffnen und dort starten. Nur im Stand bedienen.",12,muted,false);form.addView(note,lp(-1,-2));
+        TextView note=text("Radio+ versucht, Spotify zu starten. Die automatische Rückkehr kann im Automodus separat aktiviert werden. Bei Bedarf über die Pfeiltaste Spotify öffnen und dort starten. Nur im Stand bedienen.",12,muted,false);form.addView(note,lp(-1,-2));
         ScrollView editorScroll=new ScrollView(this);editorScroll.addView(form,new ScrollView.LayoutParams(-1,-2));
         AlertDialog dialog=dialogBuilder().setTitle(previous==null?"Spotify-Playlist hinzufügen":"Playlist bearbeiten").setView(editorScroll).setPositiveButton("Speichern",null).setNegativeButton("Abbrechen",null).create();
         dialog.show();dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -839,5 +854,5 @@ public class MainActivity extends Activity {
             }canvas.restore();
         }
     }
-    @Override protected void onDestroy(){ui.removeCallbacksAndMessages(null);worker.shutdownNow();logoWorker.shutdownNow();restoreCarWindow();super.onDestroy();}
+    @Override protected void onDestroy(){cancelSpotifyRequests();ui.removeCallbacksAndMessages(null);worker.shutdownNow();logoWorker.shutdownNow();restoreCarWindow();super.onDestroy();}
 }
